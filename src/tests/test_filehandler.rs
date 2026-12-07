@@ -1,9 +1,10 @@
 use crate::covcalc::Gtfparse;
 use crate::covcalc::Revalue;
-use crate::filehandler::{is_bed_or_gtf, read_bedfile, read_gtffile};
+use crate::filehandler::{is_bed_or_gtf, read_bedfile, read_gtffile, write_covfile};
+use bigtools::Value;
 use std::collections::HashMap;
 use std::io::Write;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, tempdir};
 
 fn write_bed(contents: &str) -> NamedTempFile {
     let mut f = NamedTempFile::new().expect("Failed to create temp BED file");
@@ -48,7 +49,8 @@ fn test_read_bedfile_skips_start_ge_end_bed3() {
     chroms.insert("chr1".to_string(), 1_000_000);
 
     let (regions, (_label, entries)) =
-        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms);
+        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms)
+            .expect("read_bedfile failed");
 
     assert_eq!(entries, 2);
     assert_eq!(regions.len(), 2);
@@ -69,7 +71,8 @@ fn test_read_bedfile_skips_start_ge_end_bed6() {
     chroms.insert("chr1".to_string(), 1_000_000);
 
     let (regions, (_label, entries)) =
-        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms);
+        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms)
+            .expect("read_bedfile failed");
 
     assert_eq!(entries, 2);
     assert_eq!(regions.len(), 2);
@@ -84,7 +87,8 @@ fn test_read_bedfile_skips_start_eq_end() {
     chroms.insert("chr1".to_string(), 1_000_000);
 
     let (regions, (_label, entries)) =
-        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms);
+        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms)
+            .expect("read_bedfile failed");
 
     assert_eq!(entries, 1);
     assert_eq!(regions.len(), 1);
@@ -103,7 +107,8 @@ fn test_read_bedfile_accepts_and_normalizes_arbitrary_columns() {
     let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
 
     let (regions, (_, entries)) =
-        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms);
+        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms)
+            .expect("read_bedfile failed");
 
     assert_eq!(entries, 6);
     assert_eq!(regions[0].name, "named");
@@ -129,22 +134,69 @@ fn test_read_bedfile_accepts_and_normalizes_arbitrary_columns() {
 fn test_metagene_requires_exactly_bed12() {
     let bed = write_bed("chr1\t10\t20\tname\t+\textra\textra\n");
     let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
-    read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms);
+    let _ = read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms);
 }
 
 #[test]
-#[should_panic(expected = "Failed to parse blockCount")]
 fn test_metagene_validates_bed12_block_types() {
     let bed = write_bed("chr1\t10\t20\tname\t0\t+\t10\t20\t0\tbad\t10\t0\n");
     let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
-    read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms);
+    let error = read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms)
+        .expect_err("invalid BED12 blockCount should fail");
+    assert!(error.to_string().contains("blockCount"));
 }
 
 #[test]
 fn test_nine_column_bed_is_not_misclassified_as_gtf() {
     let bed = write_bed("chr1\t10\t20\tname\t0\t+\textra\textra\textra\n");
     assert_eq!(
-        is_bed_or_gtf(&bed.path().to_string_lossy()),
+        is_bed_or_gtf(&bed.path().to_string_lossy()).expect("file sniffing failed"),
         "bed".to_string()
+    );
+}
+
+#[test]
+fn test_region_reader_missing_file_is_err() {
+    let directory = tempdir().expect("Failed to create temporary directory");
+    let missing = directory.path().join("missing.bed");
+    let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
+
+    assert!(read_bedfile(&missing.to_string_lossy().into_owned(), false, &chroms).is_err());
+    assert!(is_bed_or_gtf(&missing.to_string_lossy()).is_err());
+}
+
+#[test]
+fn test_read_bedfile_reports_non_numeric_start() {
+    let bed = write_bed("chr1\tnot-a-number\t20\tname\n");
+    let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
+
+    let error = read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms)
+        .expect_err("invalid BED coordinate should fail");
+    assert!(error.to_string().contains("chr1\tnot-a-number\t20\tname"));
+}
+
+#[test]
+fn test_write_covfile_reports_missing_output_directory() {
+    let directory = tempdir().expect("Failed to create temporary directory");
+    let output = directory.path().join("missing").join("output.bg");
+    let values = vec![(
+        "chr1".to_string(),
+        Value {
+            start: 0,
+            end: 10,
+            value: 1.0,
+        },
+    )];
+
+    assert!(
+        write_covfile(
+            values.into_iter(),
+            &output.to_string_lossy(),
+            "bedgraph",
+            HashMap::new(),
+            "none",
+            "auto",
+        )
+        .is_err()
     );
 }

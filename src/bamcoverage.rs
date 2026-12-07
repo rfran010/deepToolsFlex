@@ -68,11 +68,11 @@ pub fn r_bamcoverage(
     if mnase && !ispe {
         panic!("Error: MNase-seq requires paired-end data.");
     }
-    let norm_method: crate::normalization::Normalization = norm
-        .parse()
-        .map_err(|e: crate::normalization::NormalizationError| {
-            pyo3::exceptions::PyValueError::new_err(e.to_string())
-        })?;
+    let norm_method: crate::normalization::Normalization =
+        norm.parse()
+            .map_err(|e: crate::normalization::NormalizationError| {
+                pyo3::exceptions::PyValueError::new_err(e.to_string())
+            })?;
     // A preset scale factor (--scaleFactor) does not need the effective genome size.
     if norm_method == crate::normalization::Normalization::Rpgc
         && effectivegenomesize == 0
@@ -147,11 +147,11 @@ pub fn r_bamcoverage(
     let mut backlistregions: Option<Vec<Region>> = None;
     if blacklist != "None" {
         // Check if it's a bed or gtf file
-        let isbed = is_bed_or_gtf(blacklist);
+        let isbed = is_bed_or_gtf(blacklist)?;
         match isbed.as_str() {
             "gtf" => panic!("Error: Please provide a bed file for the blacklist."),
             "bed" => {
-                let (bls, _) = read_bedfile(&blacklist.to_string(), false, &chromsizes);
+                let (bls, _) = read_bedfile(&blacklist.to_string(), false, &chromsizes)?;
                 backlistregions = Some(bls);
             }
             _ => panic!("Error: Cannot determine filetype of blacklist file."),
@@ -243,7 +243,11 @@ pub fn r_bamcoverage(
         println!("Readlen: {}, Fraglen: {}", readlen, fraglen);
     }
 
-    let preset = if scalefactor != 1.0 { Some(scalefactor) } else { None };
+    let preset = if scalefactor != 1.0 {
+        Some(scalefactor)
+    } else {
+        None
+    };
     let sf = scale_factor(
         norm_method,
         mapped,
@@ -305,6 +309,13 @@ pub fn r_bamcoverage(
         println!("Writing output to: {}", ofile);
     }
 
-    write_covfile(lines, ofile, ofiletype, chromsizes, transform, transform_pseudocount);
+    write_covfile(
+        lines,
+        ofile,
+        ofiletype,
+        chromsizes,
+        transform,
+        transform_pseudocount,
+    )?;
     Ok(())
 }

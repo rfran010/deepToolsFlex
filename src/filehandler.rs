@@ -1,14 +1,102 @@
 use crate::calc::{max_float, mean_float, median_float, min_float, std_float, sum_float};
 use crate::covcalc::{Bin, Gtfparse, Region, Revalue, Scalingregions};
+use bigtools::bed::bedparser::BedValueError;
 use bigtools::beddata::BedParserStreamingIterator;
-use bigtools::{BigWigRead, BigWigWrite, Value};
+use bigtools::{BBIProcessError, BigWigRead, BigWigWrite, Value};
 use flate2::read::MultiGzDecoder;
+use pyo3::PyErr;
+use pyo3::exceptions::{PyIOError, PyValueError};
 use rust_htslib::bam::{IndexedReader, Read, Reader};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::prelude::*;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
+
+/// Errors from reading region inputs and writing coverage outputs.
+#[derive(Debug, thiserror::Error)]
+pub enum FileHandlerError {
+    #[error("Failed to open file '{path}': {source}")]
+    Open {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("Failed to seek in file '{path}': {source}")]
+    Seek {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("Failed to read a line from '{path}': {source}")]
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("Failed to parse {field} in {format} line '{line}': {source}")]
+    ParseBed {
+        format: &'static str,
+        field: &'static str,
+        line: String,
+        source: std::num::ParseIntError,
+    },
+    #[error("Invalid BED line '{line}': expected at least chromosome, start, and end columns")]
+    InvalidBed { line: String },
+    #[error("Could not determine a file stem/label for BED file '{path}'")]
+    Label { path: String },
+    #[error("Failed to create output {kind} '{path}': {source}")]
+    CreateOutput {
+        kind: &'static str,
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("Failed to write bedgraph output '{path}': {source}")]
+    WriteBedgraph {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("Failed to write output bigwig file '{path}': {source}")]
+    WriteBigWig {
+        path: String,
+        source: BBIProcessError<BedValueError>,
+    },
+    #[error("Unable to create tokio runtime for bigWig writing: {source}")]
+    Runtime { source: std::io::Error },
+}
+
+impl From<FileHandlerError> for PyErr {
+    fn from(err: FileHandlerError) -> Self {
+        let message = err.to_string();
+        match err {
+            FileHandlerError::Open { .. }
+            | FileHandlerError::Seek { .. }
+            | FileHandlerError::Read { .. }
+            | FileHandlerError::CreateOutput { .. }
+            | FileHandlerError::WriteBedgraph { .. }
+            | FileHandlerError::WriteBigWig { .. }
+            | FileHandlerError::Runtime { .. } => PyIOError::new_err(message),
+            FileHandlerError::ParseBed { .. }
+            | FileHandlerError::InvalidBed { .. }
+            | FileHandlerError::Label { .. } => PyValueError::new_err(message),
+        }
+    }
+}
+
+fn parse_bed_integer<T>(
+    raw: &str,
+    format: &'static str,
+    field: &'static str,
+    line: &str,
+) -> Result<T, FileHandlerError>
+where
+    T: std::str::FromStr<Err = std::num::ParseIntError>,
+{
+    raw.parse::<T>()
+        .map_err(|source| FileHandlerError::ParseBed {
+            format,
+            field,
+            line: line.to_string(),
+            source,
+        })
+}
 
 pub fn bam_ispaired(bam_ifile: &str) -> bool {
     let mut bam = Reader::from_path(bam_ifile)
@@ -35,13 +123,12 @@ pub fn write_covfile<LI>(
     chromsizes: HashMap<String, u32>,
     transform: &str,
     transform_pseudocount: &str,
-)
+) -> Result<(), FileHandlerError>
 where
     LI: Iterator<Item = (String, Value)>,
 {
     if transform == "none" {
-        write_covfile_values(lines, ofile, filetype, chromsizes);
-        return;
+        return write_covfile_values(lines, ofile, filetype, chromsizes);
     }
     let mut collected: Vec<(String, Value)> = lines.collect();
     {
@@ -59,13 +146,15 @@ where
         let magnitudes: Vec<f32> = finite.iter().map(|value| value.abs()).collect();
         let pseudocount = match transform_pseudocount {
             "none" => 0.0,
-            "auto" => magnitudes
-                .iter()
-                .copied()
-                .filter(|value| *value > 0.0)
-                .reduce(f32::min)
-                .unwrap_or(0.0)
-                / 2.0,
+            "auto" => {
+                magnitudes
+                    .iter()
+                    .copied()
+                    .filter(|value| *value > 0.0)
+                    .reduce(f32::min)
+                    .unwrap_or(0.0)
+                    / 2.0
+            }
             value => value.parse::<f32>().unwrap_or_else(|error| {
                 panic!("Invalid transform pseudocount '{}': {}", value, error)
             }),
@@ -78,24 +167,43 @@ where
         let std = if magnitudes.is_empty() {
             f32::NAN
         } else {
-            (magnitudes.iter().map(|value| (value - mean).powi(2)).sum::<f32>()
+            (magnitudes
+                .iter()
+                .map(|value| (value - mean).powi(2))
+                .sum::<f32>()
                 / magnitudes.len() as f32)
                 .sqrt()
         };
-        let maximum = magnitudes.iter().copied().reduce(f32::max).unwrap_or(f32::NAN);
+        let maximum = magnitudes
+            .iter()
+            .copied()
+            .reduce(f32::max)
+            .unwrap_or(f32::NAN);
         for (_, value) in collected.iter_mut() {
             let magnitude = value.value.abs();
             value.value = match transform {
                 "log2" => (magnitude + pseudocount).log2(),
                 "log10" => (magnitude + pseudocount).log10(),
-                "zscore" => if std == 0.0 { 0.0 } else { (magnitude - mean) / std },
-                "minmax" => if maximum == 0.0 { 0.0 } else { 100.0 * magnitude / maximum },
+                "zscore" => {
+                    if std == 0.0 {
+                        0.0
+                    } else {
+                        (magnitude - mean) / std
+                    }
+                }
+                "minmax" => {
+                    if maximum == 0.0 {
+                        0.0
+                    } else {
+                        100.0 * magnitude / maximum
+                    }
+                }
                 _ => panic!("Unknown signal transform: {}", transform),
             };
         }
         collected.retain(|(_, value)| value.value.is_finite());
     }
-    write_covfile_values(collected.into_iter(), ofile, filetype, chromsizes);
+    write_covfile_values(collected.into_iter(), ofile, filetype, chromsizes)
 }
 
 fn write_covfile_values<LI>(
@@ -103,54 +211,90 @@ fn write_covfile_values<LI>(
     ofile: &str,
     filetype: &str,
     chromsizes: HashMap<String, u32>,
-) where
+) -> Result<(), FileHandlerError>
+where
     LI: Iterator<Item = (String, Value)>,
 {
     if filetype == "bedgraph" {
         // write output file, bedgraph
-        let mut writer = BufWriter::new(
-            File::create(ofile)
-                .unwrap_or_else(|e| panic!("Failed to create output file '{}': {}", ofile, e)),
-        );
+        let mut writer = BufWriter::new(File::create(ofile).map_err(|source| {
+            FileHandlerError::CreateOutput {
+                kind: "file",
+                path: ofile.to_string(),
+                source,
+            }
+        })?);
+        let write_error = |source| FileHandlerError::WriteBedgraph {
+            path: ofile.to_string(),
+            source,
+        };
         for (chrom, val) in lines {
             writeln!(
                 writer,
                 "{}\t{}\t{}\t{}",
                 chrom, val.start, val.end, val.value
             )
-            .unwrap_or_else(|e| panic!("Failed to write bedgraph line to '{}': {}", ofile, e));
+            .map_err(write_error)?;
         }
+        writer.flush().map_err(write_error)?;
     } else {
         let vals = BedParserStreamingIterator::wrap_infallible_iter(lines, false);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .build()
-            .expect("Unable to create tokio runtime for bw writing.");
-        let writer = BigWigWrite::create_file(ofile, chromsizes)
-            .unwrap_or_else(|e| panic!("Failed to create output bigwig file '{}': {}", ofile, e));
-        let _ = writer.write(vals, runtime);
+            .map_err(|source| FileHandlerError::Runtime { source })?;
+        let writer = BigWigWrite::create_file(ofile, chromsizes).map_err(|source| {
+            FileHandlerError::CreateOutput {
+                kind: "bigwig file",
+                path: ofile.to_string(),
+                source,
+            }
+        })?;
+        writer
+            .write(vals, runtime)
+            .map_err(|source| FileHandlerError::WriteBigWig {
+                path: ofile.to_string(),
+                source,
+            })?;
     }
+    Ok(())
 }
 
-fn open_bed_or_gtf_reader(fp: &str) -> BufReader<Box<dyn std::io::Read>> {
-    let mut file = File::open(fp).expect(format!("Failed to open file: {}", fp).as_str());
+fn open_bed_or_gtf_reader(fp: &str) -> Result<BufReader<Box<dyn std::io::Read>>, FileHandlerError> {
+    let mut file = File::open(fp).map_err(|source| FileHandlerError::Open {
+        path: fp.to_string(),
+        source,
+    })?;
     let mut magic = [0u8; 2];
-    let n = std::io::Read::read(&mut file, &mut magic).unwrap_or(0);
-    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0))
-        .expect(format!("Failed to seek in file: {}", fp).as_str());
+    let n =
+        std::io::Read::read(&mut file, &mut magic).map_err(|source| FileHandlerError::Read {
+            path: fp.to_string(),
+            source,
+        })?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(|source| {
+        FileHandlerError::Seek {
+            path: fp.to_string(),
+            source,
+        }
+    })?;
     if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-        BufReader::new(Box::new(MultiGzDecoder::new(file)) as Box<dyn std::io::Read>)
+        Ok(BufReader::new(
+            Box::new(MultiGzDecoder::new(file)) as Box<dyn std::io::Read>
+        ))
     } else {
-        BufReader::new(Box::new(file) as Box<dyn std::io::Read>)
+        Ok(BufReader::new(Box::new(file) as Box<dyn std::io::Read>))
     }
 }
 
-pub fn is_bed_or_gtf(fp: &str) -> String {
+pub fn is_bed_or_gtf(fp: &str) -> Result<String, FileHandlerError> {
     // Check if file is a bed or gtf file.
-    let reader = open_bed_or_gtf_reader(fp);
+    let reader = open_bed_or_gtf_reader(fp)?;
     // Get the first line that doesn't start with #
     for line in reader.lines() {
-        let line = line.unwrap_or_else(|e| panic!("Failed to read a line from '{}': {}", fp, e));
+        let line = line.map_err(|source| FileHandlerError::Read {
+            path: fp.to_string(),
+            source,
+        })?;
         if !line.starts_with('#') {
             let fields: Vec<&str> = line.split('\t').collect();
             let looks_like_bed = fields.len() >= 3
@@ -161,13 +305,13 @@ pub fn is_bed_or_gtf(fp: &str) -> String {
                 && fields[4].parse::<u32>().is_ok()
                 && matches!(fields[6], "+" | "-" | ".");
             if looks_like_gtf && !looks_like_bed {
-                return "gtf".to_string();
+                return Ok("gtf".to_string());
             } else if looks_like_bed {
-                return "bed".to_string();
+                return Ok("bed".to_string());
             }
         }
     }
-    "Unknown".to_string()
+    Ok("Unknown".to_string())
 }
 
 pub fn read_gtffile(
@@ -181,7 +325,7 @@ pub fn read_gtffile(
     let mut entries: u32 = 0;
     let mut txnids: Vec<(String, String, String)> = Vec::new();
 
-    let gtffile = open_bed_or_gtf_reader(gtf_file);
+    let gtffile = open_bed_or_gtf_reader(gtf_file).unwrap_or_else(|e| panic!("{e}"));
 
     if gtfparse.metagene {
         // metagene implementation - more work here.
@@ -367,7 +511,7 @@ pub fn read_bedfile(
     bed_file: &String,
     metagene: bool,
     chroms: &HashMap<String, u32>,
-) -> (Vec<Region>, (String, u32)) {
+) -> Result<(Vec<Region>, (String, u32)), FileHandlerError> {
     // read a provided bed_file into a vec of Region
     // Additional return is the filename and the number of entries (for sorting later on if needed).
 
@@ -376,11 +520,13 @@ pub fn read_bedfile(
     let mut entries: u32 = 0;
     let mut record_number: u32 = 0;
 
-    let bedfile = open_bed_or_gtf_reader(bed_file);
+    let bedfile = open_bed_or_gtf_reader(bed_file)?;
 
     for line in bedfile.lines() {
-        let line =
-            line.unwrap_or_else(|e| panic!("Failed to read a line from '{}': {}", bed_file, e));
+        let line = line.map_err(|source| FileHandlerError::Read {
+            path: bed_file.to_string(),
+            source,
+        })?;
         if line.trim().is_empty()
             || line.starts_with('#')
             || line.starts_with("track ")
@@ -390,10 +536,7 @@ pub fn read_bedfile(
         }
         let fields: Vec<&str> = line.split('\t').collect();
         if fields.len() < 3 {
-            panic!(
-                "Invalid BED line '{}': expected at least chromosome, start, and end columns.",
-                line
-            );
+            return Err(FileHandlerError::InvalidBed { line });
         }
         record_number += 1;
         let chrom = fields[0];
@@ -402,8 +545,8 @@ pub fn read_bedfile(
             .filter(|value| !value.is_empty() && **value != "." && !matches!(**value, "+" | "-"))
             .map(|value| (*value).to_string())
             .unwrap_or_else(|| format!("Reg{}", record_number));
-        let strand_index = (3..fields.len().min(6))
-            .find(|index| matches!(fields[*index], "+" | "-"));
+        let strand_index =
+            (3..fields.len().min(6)).find(|index| matches!(fields[*index], "+" | "-"));
         let strand = strand_index
             .map(|index| fields[index].to_string())
             .unwrap_or_else(|| ".".to_string());
@@ -427,12 +570,8 @@ pub fn read_bedfile(
                 continue;
             }
         };
-        let feat_start: u32 = fields[1].parse().unwrap_or_else(|e| {
-            panic!("Failed to parse start position in BED line '{}': {}", line, e)
-        });
-        let feat_end: u32 = fields[2].parse().unwrap_or_else(|e| {
-            panic!("Failed to parse end position in BED line '{}': {}", line, e)
-        });
+        let feat_start: u32 = parse_bed_integer(fields[1], "BED", "start position", &line)?;
+        let feat_end: u32 = parse_bed_integer(fields[2], "BED", "end position", &line)?;
         if feat_start >= feat_end {
             println!(
                 "Warning, region {} has a start position ({}) that is not strictly less than its end position ({}). BED start/end must be 5' -> 3' (start < end); strand belongs in a separate column. Skipping.",
@@ -461,24 +600,19 @@ pub fn read_bedfile(
             if fields.len() != 12 {
                 panic!(
                     "BED12 exon/metagene functionality requires exactly 12 columns; found {} in line '{}'.",
-                    fields.len(), line
+                    fields.len(),
+                    line
                 );
             }
             if !matches!(fields[5], "+" | "-" | ".") {
                 panic!("Invalid BED12 strand '{}' in line '{}'.", fields[5], line);
             }
-            let bed_score: u16 = fields[4].parse().unwrap_or_else(|e| {
-                panic!("Failed to parse score in BED12 line '{}': {}", line, e)
-            });
+            let bed_score: u16 = parse_bed_integer(fields[4], "BED12", "score", &line)?;
             if bed_score > 1000 {
                 panic!("BED12 score must be between 0 and 1000 in line '{}'.", line);
             }
-            let thick_start: u32 = fields[6].parse().unwrap_or_else(|e| {
-                panic!("Failed to parse thickStart in BED12 line '{}': {}", line, e)
-            });
-            let thick_end: u32 = fields[7].parse().unwrap_or_else(|e| {
-                panic!("Failed to parse thickEnd in BED12 line '{}': {}", line, e)
-            });
+            let thick_start: u32 = parse_bed_integer(fields[6], "BED12", "thickStart", &line)?;
+            let thick_end: u32 = parse_bed_integer(fields[7], "BED12", "thickEnd", &line)?;
             if thick_start < feat_start || thick_end > feat_end || thick_start > thick_end {
                 panic!(
                     "BED12 thickStart/thickEnd must lie within chromStart/chromEnd in line '{}'.",
@@ -492,34 +626,30 @@ pub fn read_bedfile(
                     panic!("Invalid BED12 itemRgb '{}' in line '{}'.", item_rgb, line);
                 }
             }
-            let block_count: usize = fields[9].parse().unwrap_or_else(|e| {
-                panic!("Failed to parse blockCount in BED12 line '{}': {}", line, e)
-            });
+            let block_count: usize = parse_bed_integer(fields[9], "BED12", "blockCount", &line)?;
             let blocksizes: Vec<u32> = fields[10]
                 .split(',')
                 .filter(|x| !x.is_empty())
-                .map(|x| {
-                    x.parse().unwrap_or_else(|e| {
-                        panic!("Failed to parse blockSizes in BED12 line '{}': {}", line, e)
-                    })
-                })
-                .collect();
+                .map(|x| parse_bed_integer(x, "BED12", "blockSizes", &line))
+                .collect::<Result<Vec<_>, FileHandlerError>>()?;
             let blockstarts: Vec<u32> = fields[11]
                 .split(',')
                 .filter(|x| !x.is_empty())
                 .map(|x| {
-                    x.parse::<u32>().unwrap_or_else(|e| {
-                        panic!("Failed to parse blockStarts in BED12 line '{}': {}", line, e)
-                    }) + feat_start
+                    parse_bed_integer(x, "BED12", "blockStarts", &line)
+                        .map(|start: u32| start + feat_start)
                 })
-                .collect();
+                .collect::<Result<Vec<_>, FileHandlerError>>()?;
             if block_count == 0
                 || blocksizes.len() != block_count
                 || blockstarts.len() != block_count
             {
                 panic!(
                     "BED12 blockCount ({}) does not match blockSizes ({}) and blockStarts ({}) in line '{}'.",
-                    block_count, blocksizes.len(), blockstarts.len(), line
+                    block_count,
+                    blocksizes.len(),
+                    blockstarts.len(),
+                    line
                 );
             }
             if blocksizes.iter().any(|size| *size == 0) {
@@ -530,14 +660,20 @@ pub fn read_bedfile(
                 .zip(blocksizes.iter())
                 .any(|(start, size)| *start < feat_start || *start + *size > feat_end)
             {
-                panic!("BED12 blocks extend outside chromStart/chromEnd in line '{}'.", line);
+                panic!(
+                    "BED12 blocks extend outside chromStart/chromEnd in line '{}'.",
+                    line
+                );
             }
             if blockstarts
                 .windows(2)
                 .zip(blocksizes.iter())
                 .any(|(starts, size)| starts[0] + *size > starts[1])
             {
-                panic!("BED12 blocks overlap or are out of order in line '{}'.", line);
+                panic!(
+                    "BED12 blocks overlap or are out of order in line '{}'.",
+                    line
+                );
             }
             let (starts, ends): (Vec<u32>, Vec<u32>) = blocksizes
                 .into_iter()
@@ -587,16 +723,13 @@ pub fn read_bedfile(
 
     let filename = Path::new(bed_file)
         .file_stem()
-        .unwrap_or_else(|| {
-            panic!(
-                "Could not determine a file stem/label for BED file '{}'",
-                bed_file
-            )
-        })
+        .ok_or_else(|| FileHandlerError::Label {
+            path: bed_file.to_string(),
+        })?
         .to_string_lossy()
         .into_owned();
 
-    return (regions, (filename, entries));
+    Ok((regions, (filename, entries)))
 }
 
 pub fn chrombounds_from_bw(bwfile: &str) -> HashMap<String, u32> {
