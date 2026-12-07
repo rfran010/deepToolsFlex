@@ -16,6 +16,7 @@ from deeptools import (
     signal_transform,
 )
 from deeptools.computeMatrixOperations import filterHeatmapValues
+from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.heatmapper_utilities import getProfileTicks, justify_text, plot_single
 from deeptools.label_utils import LabelTruncator
 
@@ -44,11 +45,13 @@ def parse_arguments(args=None):
                         help='Use the deepTools 3.5.6 plotProfile rendering style while retaining current matrix compatibility.')
     parser.add_argument('--truncate-labels', choices=['always', 'never', 'auto', 'smart'], default='always',
                         help='Truncate sample and region labels using 15 characters per 4 cm; smart extracts shared file structure.')
+    add_config_arguments(parser)
     return parser
 
 
 def process_args(args=None):
-    args = parse_arguments().parse_args(args)
+    parser = parse_arguments()
+    args = parse_tool_args(parser, args, "plotProfile")
 
     # Ensure that yMin/yMax are there and a list
     try:

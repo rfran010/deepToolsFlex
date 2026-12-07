@@ -8,6 +8,7 @@ from importlib.metadata import version
 from itertools import zip_longest
 
 from deeptools import parserCommon, signal_transform
+from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.hp import r_computematrix
 from deeptools.parserCommon import existingFile, numberOfProcessors, writableFile
 
@@ -76,12 +77,14 @@ $ computeMatrix scale-regions --help
         "<biwig file(s)> -R <bed file> -a 3000 -b 3000\n\n",
     )
 
+    add_config_arguments(parser)
     return parser
 
 
 def computeMatrixRequiredArgs(args=None):
     parser = argparse.ArgumentParser(add_help=False)
     required = parser.add_argument_group("Required arguments")
+    add_config_arguments(parser)
     required.add_argument(
         "--regionsFileName",
         "-R",
@@ -649,7 +652,7 @@ def process_args(args=None):
     if args is None and len(sys.argv) == 1:
         parser.print_help()
         sys.exit(0)
-    args = parser.parse_args(args)
+    args = parse_tool_args(parser, args, "computeMatrix")
 
     signal_sources = sum(bool(value) for value in (args.scoreFileName, args.signal))
     stranded = bool(args.signal_plus or args.signal_minus)

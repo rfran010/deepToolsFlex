@@ -20,6 +20,7 @@ from deeptools import (
     signal_transform,
 )
 from deeptools.computeMatrixOperations import filterHeatmapValues
+from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.heatmapper_utilities import justify_text, plot_single
 
 debug = 0
@@ -168,11 +169,13 @@ def parse_arguments(args=None):
              'Sample and region labels allow 15 characters per 4 cm. Auto truncates '
              'only crowded or undersized panels; smart extracts shared file structure.')
 
+    add_config_arguments(parser)
     return parser
 
 
 def process_args(args=None):
-    args = parse_arguments().parse_args(args)
+    parser = parse_arguments()
+    args = parse_tool_args(parser, args, "plotHeatmap")
 
     args.heatmapHeight = args.heatmapHeight if args.heatmapHeight > 3 and args.heatmapHeight <= 100 else 10
 
