@@ -1,8 +1,24 @@
 import os
 import re
+import sys
 from collections import Counter
 
 import numpy as np
+
+
+def set_plot_region_labels(matrix, labels):
+    """Apply plot labels, allowing a leading TSV header in shell-extracted lists."""
+    expected = matrix.get_num_groups()
+    if len(labels) == expected + 1 and labels[0] == "regionsLabel":
+        print("WARNING: Skipping the leading regionsLabel table header. "
+              "Pass the table via --fileParameters to load labels directly.",
+              file=sys.stderr)
+        labels = labels[1:]
+    if len(labels) != expected:
+        raise SystemExit(
+            f"ERROR: --regionsLabel received {len(labels)} labels for {expected} "
+            "region groups. Supply one label per group or use the matrix labels.")
+    matrix.set_group_labels(labels)
 
 
 def truncate_label(label, max_characters):

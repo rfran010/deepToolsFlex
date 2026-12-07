@@ -19,7 +19,7 @@ from deeptools import (
 from deeptools.computeMatrixOperations import filterHeatmapValues
 from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.heatmapper_utilities import getProfileTicks, justify_text, plot_single
-from deeptools.label_utils import LabelTruncator
+from deeptools.label_utils import LabelTruncator, set_plot_region_labels
 
 debug = 0
 plt.ioff()
@@ -663,7 +663,7 @@ def main(args=None):
         sys.stderr.write(f"WARNING: Group '{hm.matrix.group_labels[problem[0]]}' is too small for plotting, you might want to remove it. \n")
 
     if args.regionsLabel:
-        hm.matrix.set_group_labels(args.regionsLabel)
+        set_plot_region_labels(hm.matrix, args.regionsLabel)
 
     if args.samplesLabel and len(args.samplesLabel):
         try:

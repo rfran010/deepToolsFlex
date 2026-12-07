@@ -23,6 +23,7 @@ from deeptools import (
 from deeptools.computeMatrixOperations import filterHeatmapValues
 from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.heatmapper_utilities import justify_text, plot_single
+from deeptools.label_utils import set_plot_region_labels
 
 debug = 0
 plt.ioff()
@@ -790,7 +791,7 @@ def main(args=None):
                          "below.\n")
 
     if args.regionsLabel:
-        hm.matrix.set_group_labels(args.regionsLabel)
+        set_plot_region_labels(hm.matrix, args.regionsLabel)
 
     if args.samplesLabel and len(args.samplesLabel):
         try:

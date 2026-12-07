@@ -8,6 +8,8 @@ from matplotlib.testing.compare import compare_images
 from PIL import Image
 
 import deeptools.plotHeatmap
+import deeptools.plotProfile
+from deeptools import heatmapper
 from deeptools.label_utils import truncate_label as truncate_profile_label
 from deeptools.plotHeatmap import LabelTruncator, smart_labels, truncate_label
 
@@ -18,6 +20,41 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_plotHeatma
 # versions (e.g. 3.10.x vs 3.11.x render identical plots with slightly
 # different sub-pixel edges); see matplotlib_defaults.py.
 tolerance = 25
+
+
+@pytest.mark.parametrize("plot", [deeptools.plotHeatmap, deeptools.plotProfile])
+@pytest.mark.parametrize("from_cut", [False, True])
+def test_regions_label_from_manifest_and_legacy_cut(plot, from_cut, tmp_path, monkeypatch, capsys):
+    manifest = tmp_path / "regions.tsv"
+    manifest.write_text("regionsFileName\tregionsLabel\nunused.bed\tSelected Genes\n")
+    labels_seen = []
+    original_setter = heatmapper._matrix.set_group_labels
+
+    def record_labels(matrix, labels):
+        original_setter(matrix, labels)
+        labels_seen.extend(labels)
+
+    monkeypatch.setattr(heatmapper._matrix, "set_group_labels", record_labels)
+    args = [
+        "-m", os.path.join(TEST_DATA, "computeMatrix_result1.gz"),
+        "-out", str(tmp_path / "plot.png"),
+        "--fileParameters", str(manifest),
+    ]
+    if from_cut:
+        args.extend(["--regionsLabel", "regionsLabel", "SelectedGenes"])
+
+    plot.main(args)
+    assert labels_seen == (["SelectedGenes"] if from_cut else ["Selected Genes"])
+    assert ("Skipping the leading regionsLabel table header" in capsys.readouterr().err) == from_cut
+
+
+def test_invalid_region_label_count_reports_expected_groups(tmp_path):
+    with pytest.raises(SystemExit, match=r"--regionsLabel received 2 labels for 1 region groups"):
+        deeptools.plotHeatmap.main([
+            "-m", os.path.join(TEST_DATA, "computeMatrix_result1.gz"),
+            "-out", str(tmp_path / "plot.png"),
+            "--regionsLabel", "one", "two",
+        ])
 
 
 def run_plotHeatmap(args):
