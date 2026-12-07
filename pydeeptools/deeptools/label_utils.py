@@ -75,16 +75,17 @@ def smart_labels(labels):
 
 
 class LabelTruncator:
-    def __init__(self, matrix, mode, plot_width, plot_height, per_group):
+    def __init__(self, matrix, mode, plot_width, plot_height, per_group, sample_labels=None):
         self.characters_per_4cm = {'sample': 16, 'region': 16}
         self.mode = mode
         self.plot_width = plot_width
         self.plot_height = plot_height
         self.per_group = per_group
-        self.sample_count = matrix.get_num_samples()
+        sample_labels = matrix.sample_labels if sample_labels is None else sample_labels
+        self.sample_count = len(sample_labels)
         self.group_count = matrix.get_num_groups()
         self.smart_sets = {
-            'sample': smart_labels(matrix.sample_labels),
+            'sample': smart_labels(sample_labels),
             'region': smart_labels(matrix.group_labels),
         }
         group_sizes = np.diff(matrix.group_boundaries).astype(float)

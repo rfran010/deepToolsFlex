@@ -1,5 +1,6 @@
 import argparse
 import sys
+import warnings
 from math import ceil
 
 import matplotlib.pyplot as plt
@@ -7,6 +8,7 @@ import numpy as np
 from matplotlib import colors as pltcolors
 from matplotlib import gridspec
 from matplotlib.font_manager import FontProperties
+from matplotlib.lines import Line2D
 
 # own modules
 from deeptools import (
@@ -23,6 +25,44 @@ from deeptools.label_utils import LabelTruncator, set_plot_region_labels
 
 debug = 0
 plt.ioff()
+
+STRAND_STYLES = {'sense': '-', 'antisense': '--'}
+
+
+def strand_overlay_samples(matrix, parameters):
+    """Return display groups, parent labels and kinds in matrix column order."""
+    parents = parameters.get('sample_parent_indices') or []
+    kinds = parameters.get('sample_kinds') or []
+    if len(parents) != matrix.get_num_samples() or len(kinds) != len(parents):
+        raise range_scaling.RangeScalingError(
+            '--overlayStrands requires sample_parent_indices and sample_kinds for every matrix sample.')
+    groups = {}
+    for index, (parent, kind) in enumerate(zip(parents, kinds)):
+        if kind in STRAND_STYLES:
+            if not isinstance(parent, int) or isinstance(parent, bool) or parent < 0:
+                raise range_scaling.RangeScalingError(
+                    f'--overlayStrands found an invalid parent index for sample {index + 1}.')
+            members = groups.setdefault(('parent', parent), {})
+            if kind in members:
+                raise range_scaling.RangeScalingError(
+                    f'--overlayStrands found multiple {kind} columns for parent {parent}.')
+            members[kind] = index
+        elif kind in ('unstranded', 'combined'):
+            groups[('sample', index)] = {kind: index}
+        else:
+            raise range_scaling.RangeScalingError(
+                f'--overlayStrands found an unknown sample kind at sample {index + 1}: {kind!r}.')
+    if not any(len(members) == 2 for members in groups.values()):
+        raise range_scaling.RangeScalingError('--overlayStrands found no complete sense/antisense pairs.')
+
+    columns, labels = [], []
+    for members in groups.values():
+        indices = sorted(members.values())
+        columns.append(indices)
+        stems = [matrix.sample_labels[i].removesuffix(f'_{kinds[i]}')
+                 if kinds[i] in STRAND_STYLES else matrix.sample_labels[i] for i in indices]
+        labels.append(' / '.join(dict.fromkeys(stems)))
+    return columns, labels, kinds
 
 
 def parse_arguments(args=None):
@@ -46,6 +86,8 @@ def parse_arguments(args=None):
                         help='Use the deepTools 3.5.6 plotProfile rendering style while retaining current matrix compatibility.')
     parser.add_argument('--truncate-labels', '--truncateLabels', choices=['always', 'never', 'auto', 'smart'], default='always',
                         help='Truncate sample and region labels after retaining 16 characters per 4 cm; smart extracts shared file structure.')
+    parser.add_argument('--overlayStrands', '--overlay-strands', action='store_true',
+                        help='Draw sense and antisense curves together for each biological sample (lines, se, or std).')
     add_config_arguments(parser)
     return parser
 
@@ -105,7 +147,8 @@ class Profile:
                  dpi=200, classic_view=False, truncate_labels='always',
                  scale_groups=None, scale_strands='together', scale_local='none',
                  scale_min=None, scale_max=None, scale_min_sense=None,
-                 scale_max_sense=None, scale_min_anti=None, scale_max_anti=None):
+                 scale_max_sense=None, scale_min_anti=None, scale_max_anti=None,
+                 overlay_strands=False):
         """
         Using the hm matrix, makes a line plot
         either per group or per sample
@@ -158,6 +201,10 @@ class Profile:
         self.classic_view = classic_view
         self.truncate_labels = truncate_labels
         self.scale_groups = scale_groups
+        if overlay_strands and scale_strands == 'separate':
+            warnings.warn('--scaleStrands separate is ignored with --overlayStrands because curves share a y-axis.',
+                          UserWarning, stacklevel=2)
+            scale_strands = 'together'
         self.scale_strands = range_scaling.effective_strand_mode(per_group, scale_strands)
         self.scale_local = scale_local
         self.scale_min = scale_min
@@ -166,7 +213,21 @@ class Profile:
         self.scale_max_sense = scale_max_sense
         self.scale_min_anti = scale_min_anti
         self.scale_max_anti = scale_max_anti
-        self.label_truncator = LabelTruncator(hm.matrix, truncate_labels, plot_width, plot_height, per_group)
+        self.overlay_strands = overlay_strands
+        self.sample_columns = [[i] for i in range(hm.matrix.get_num_samples())]
+        self.display_sample_labels = hm.matrix.sample_labels
+        if overlay_strands:
+            if plot_type not in ('lines', 'se', 'std'):
+                raise range_scaling.RangeScalingError('--overlayStrands supports --plotType lines, se, and std.')
+            if any(value is not None for value in (
+                    scale_min_sense, scale_max_sense, scale_min_anti, scale_max_anti)):
+                raise range_scaling.RangeScalingError(
+                    '--overlayStrands uses a shared y-axis. Use shared bounds instead of sense/anti endpoints.')
+            self.sample_columns, self.display_sample_labels, self.sample_kinds = strand_overlay_samples(
+                hm.matrix, hm.parameters)
+            self.validate_overlay_coordinates()
+        self.label_truncator = LabelTruncator(
+            hm.matrix, truncate_labels, plot_width, plot_height, per_group, self.display_sample_labels)
 
         # Honor reference point labels from computeMatrix
         if reference_point_label is None:
@@ -175,9 +236,9 @@ class Profile:
         # decide how many plots are needed
         if self.per_group:
             self.numplots = self.hm.matrix.get_num_groups()
-            self.numlines = self.hm.matrix.get_num_samples()
+            self.numlines = len(self.sample_columns)
         else:
-            self.numplots = self.hm.matrix.get_num_samples()
+            self.numplots = len(self.sample_columns)
             self.numlines = self.hm.matrix.get_num_groups()
 
         if self.numplots > self.plots_per_row:
@@ -206,6 +267,23 @@ class Profile:
             self.end_label = [self.end_label] * nSamples
 
     def scale_group_keys(self, component):
+        if self.overlay_strands and not self.per_group:
+            groups = self.scale_groups or ['global']
+            if isinstance(groups, str):
+                groups = [groups]
+            if self.scale_local in (component, 'all') or [g.lower() for g in groups] == ['local']:
+                return list(range(self.numplots))
+            if [g.lower() for g in groups] == ['global']:
+                return ['global'] * self.numplots
+            if len(groups) == self.numplots:
+                return groups
+            if len(groups) == self.hm.matrix.get_num_samples():
+                collapsed = [{groups[i] for i in columns} for columns in self.sample_columns]
+                if all(len(group) == 1 for group in collapsed):
+                    return [group.pop() for group in collapsed]
+            raise range_scaling.RangeScalingError(
+                f'--overlayStrands requires {self.numplots} --scaleGroups values, '
+                'or matching group names for both children of each parent.')
         return range_scaling.panel_groups(
             self.hm.matrix, self.hm.parameters, self.per_group,
             self.scale_groups, self.scale_strands, self.scale_local, component)
@@ -214,13 +292,31 @@ class Profile:
                groups=None, specs=None):
         groups = groups or self.scale_group_keys(component)
         specs = specs or range_scaling.endpoint_specs(
-            self.hm.parameters, self.numplots, self.per_group,
+            {} if self.overlay_strands else self.hm.parameters, self.numplots, self.per_group,
             self.y_min, self.y_max, self.scale_min, self.scale_max,
             self.scale_min_sense, self.scale_max_sense,
             self.scale_min_anti, self.scale_max_anti)
         if axis_limits is not None:
             return range_scaling.resolve_axis_ranges(axis_limits, groups, *specs)
         return range_scaling.resolve_ranges(values, groups, *specs, *percentiles)
+
+    def validate_overlay_coordinates(self):
+        matrix = self.hm.matrix
+        n_samples = matrix.get_num_samples()
+        grids = [(width,) for width in np.diff(matrix.sample_boundaries)]
+        for field in ('upstream', 'downstream', 'bin size', 'body', 'ref point', 'unscaled 5 prime', 'unscaled 3 prime'):
+            values = self.hm.parameters.get(field)
+            if isinstance(values, (list, tuple, np.ndarray)):
+                if len(values) != n_samples:
+                    raise range_scaling.RangeScalingError(
+                        f'--overlayStrands requires {field!r} metadata for every matrix sample.')
+                grids = [(*grid, value) for grid, value in zip(grids, values)]
+        panels = [range(n_samples)] if self.per_group else self.sample_columns
+        for columns in panels:
+            if any(grids[index] != grids[columns[0]] for index in columns):
+                raise range_scaling.RangeScalingError(
+                    '--overlayStrands cannot share an x-axis for samples with different coordinates: '
+                    + ', '.join(matrix.sample_labels[index] for index in columns))
 
     def matrix_panel_values(self, groups, specs):
         """Collect values only for panels needed by automatic ranges."""
@@ -503,14 +599,17 @@ class Profile:
         plt.close()
 
     def plot_profile(self):
+        scale_groups = self.scale_group_keys('plot') if self.overlay_strands else None
         if self.y_min is None:
             self.y_min = [None]
         if self.y_max is None:
             self.y_max = [None]
 
+        color_by_series = self.overlay_strands or self.numlines > 1
+        color_count = self.numlines if color_by_series else self.numplots
         if not self.color_list:
             cmap_plot = plt.get_cmap('jet' if self.classic_view else 'gnuplot')
-            if self.numlines > 1:
+            if color_by_series:
                 # kmeans, so we need to color by cluster
                 self.color_list = cmap_plot(np.arange(self.numlines, dtype=float) / float(self.numlines))
             else:
@@ -519,10 +618,9 @@ class Profile:
                     self.color_list = plot_colors
                 else:
                     self.color_list = np.tile(plot_colors[0], self.numplots).reshape(self.numplots, 4)
-        if (self.numlines > 1 and len(self.color_list) < self.numlines) or\
-           (self.numlines == 1 and len(self.color_list) < self.numplots):
+        if len(self.color_list) < color_count:
             sys.exit("\nThe given list of colors is too small, "
-                     f"at least {self.numlines} colors are needed\n")
+                     f"at least {color_count} colors are needed\n")
         for color in self.color_list:
             if not pltcolors.is_color_like(color):
                 sys.exit(f"\nThe color name {color} is not valid. Check "
@@ -539,32 +637,28 @@ class Profile:
                 title = self.format_title(self.hm.matrix.group_labels[plot], plot)
                 tickIdx = plot % self.hm.matrix.get_num_samples()
             else:
-                title = self.format_title(self.hm.matrix.sample_labels[plot], plot)
-                tickIdx = plot
+                title = self.format_title(self.display_sample_labels[plot], plot)
+                tickIdx = self.sample_columns[plot][0]
 
             ax.set_title(title)
+            overlay_handles = []
             for data_idx in range(self.numlines):
-                if self.per_group:
-                    _row, _col = plot, data_idx
-                else:
-                    _row, _col = data_idx, plot
-                sub_matrix = self.hm.matrix.get_matrix(_row, _col)
-
-                if self.per_group:
-                    label = sub_matrix['sample']
-                else:
-                    label = sub_matrix['group']
-                label = self.format_line_label(label, data_idx)
-
-                if self.numlines > 1:
-                    coloridx = data_idx
-                else:
-                    coloridx = plot
-                plot_single(ax, sub_matrix['matrix'],
-                            self.averagetype,
-                            self.color_list[coloridx],
-                            label,
-                            plot_type=self.plot_type)
+                row_index = plot if self.per_group else data_idx
+                columns = self.sample_columns[data_idx if self.per_group else plot]
+                name = self.display_sample_labels[data_idx] if self.per_group else self.hm.matrix.group_labels[data_idx]
+                label = self.format_line_label(name, data_idx)
+                coloridx = data_idx if color_by_series else plot
+                color = self.color_list[coloridx]
+                for column in columns:
+                    sub_matrix = self.hm.matrix.get_matrix(row_index, column)
+                    style = {}
+                    if self.overlay_strands:
+                        style = {'linestyle': STRAND_STYLES.get(self.sample_kinds[column], '-'),
+                                 'band_alpha': 0.12}
+                    plot_single(ax, sub_matrix['matrix'], self.averagetype, color,
+                                label, plot_type=self.plot_type, **style)
+                if self.overlay_strands:
+                    overlay_handles.append(Line2D([], [], color=pltcolors.to_rgba(color), label=label))
             totalWidth = sub_matrix['matrix'].shape[1]
             xticks, xtickslabel = self.getTicks(tickIdx)
             if np.ceil(max(xticks)) != float(totalWidth - 1):
@@ -587,19 +681,25 @@ class Profile:
             if first and self.y_axis_label != '':
                 ax.set_ylabel(self.y_axis_label)
             if first and (self.plot_type not in ['heatmap', 'overlapped_lines']) and (len(self.y_min) == 1) and (len(self.y_max) == 1):
-                if self.classic_view:
+                if self.classic_view and not self.overlay_strands:
                     ax.legend(loc=self.legend_location.replace('-', ' '), ncol=1,
                               frameon=False, prop=self.font_p, markerscale=.5)
                 first = False
             ax_list.append(ax)
 
-        if not self.classic_view:
+        if self.overlay_strands and self.legend_location != 'none':
+            strand_handles = [Line2D([], [], color='black', linestyle=style, label=kind.capitalize())
+                              for kind, style in STRAND_STYLES.items()]
+            ax_list[-1].legend(handles=overlay_handles + strand_handles,
+                               loc=self.legend_location.replace('-', ' '), frameon=False,
+                               prop=self.font_p)
+        elif not self.classic_view and not self.overlay_strands:
             ax_list[-1].legend(handles, legend_labels, loc=self.legend_location.replace('-', ' '),
                                bbox_to_anchor=(0.5, -0.18), ncol=1, frameon=False, prop={'size': 7})
 
 
         self.y_min, self.y_max = self.ranges(
-            'plot', axis_limits=[axis.get_ylim() for axis in ax_list])
+            'plot', axis_limits=[axis.get_ylim() for axis in ax_list], groups=scale_groups)
         # It turns out that set_ylim only takes float64s
         for sample_id, subplot in enumerate(ax_list):
             localYMin = self.y_min[sample_id % len(self.y_min)]
@@ -615,6 +715,8 @@ class Profile:
             if lims[0] >= lims[1]:
                 lims = (lims[0], lims[0] + 1)
             subplot.set_ylim(lims)
+            if self.overlay_strands and lims[0] < 0 < lims[1]:
+                subplot.axhline(0, color='0.6', linewidth=0.6, zorder=0)
 
         for sample_id, subplot in enumerate(ax_list):
             first_column = sample_id % self.plots_per_row == 0
@@ -673,17 +775,9 @@ def main(args=None):
         except range_scaling.RangeScalingError as error:
             raise SystemExit(f"ERROR: {error}") from error
 
-    if args.outFileNameData:
-        hm.save_tabulated_values(args.outFileNameData, reference_point_label=args.refPointLabel,
-                                 start_label=args.startLabel,
-                                 end_label=args.endLabel,
-                                 averagetype=args.averageType)
-
-    if args.outFileSortedRegions:
-        with open(args.outFileSortedRegions, "w") as fh:
-            hm.save_BED(fh)
-
-    prof = Profile(hm, args.outFileName,
+    try:
+        prof = Profile(
+                   hm, args.outFileName,
                    plot_title=args.plotTitle,
                    y_axis_label=args.yAxisLabel,
                    y_min=args.yMin, y_max=args.yMax,
@@ -711,9 +805,19 @@ def main(args=None):
                    scale_min_sense=args.scaleMinSense,
                    scale_max_sense=args.scaleMaxSense,
                    scale_min_anti=args.scaleMinAnti,
-                   scale_max_anti=args.scaleMaxAnti)
+                   scale_max_anti=args.scaleMaxAnti,
+                   overlay_strands=args.overlayStrands)
 
-    try:
+        if args.outFileNameData:
+            hm.save_tabulated_values(args.outFileNameData, reference_point_label=args.refPointLabel,
+                                     start_label=args.startLabel,
+                                     end_label=args.endLabel,
+                                     averagetype=args.averageType)
+
+        if args.outFileSortedRegions:
+            with open(args.outFileSortedRegions, "w") as fh:
+                hm.save_BED(fh)
+
         if args.plotType == 'heatmap':
             prof.plot_heatmap()
         elif args.plotType == 'overlapped_lines':

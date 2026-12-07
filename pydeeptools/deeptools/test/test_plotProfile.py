@@ -8,6 +8,7 @@ from matplotlib.testing.compare import compare_images
 
 import deeptools.plotProfile
 from deeptools import heatmapper
+from deeptools.range_scaling import RangeScalingError
 
 TEST_DATA = os.path.dirname(os.path.abspath(__file__)) + "/test_data/"
 ROOT = os.path.dirname(os.path.abspath(__file__)) + "/test_plotProfile/"
@@ -178,3 +179,95 @@ def test_plotProfile_classic_preserves_zero_rotation():
     ])
     assert classic.label_rotation == 0
     assert modern.label_rotation == 45
+
+
+@pytest.fixture
+def strand_matrix():
+    hm = heatmapper.heatmapper()
+    hm.matrix = heatmapper._matrix(
+        regions=[
+            ["chr1", [(0, 2)], "g1", 1, "+", 0],
+            ["chr1", [(2, 4)], "g2", 2, "+", 0],
+        ],
+        matrix=np.ma.asarray([
+            [3, -9, 1, 2, 6, 7, 4, 5],
+            [4, -8, 2, 3, 7, 8, 5, 6],
+        ]),
+        group_boundaries=[0, 1, 2], sample_boundaries=[0, 2, 4, 6, 8],
+        group_labels=["g1", "g2"],
+        sample_labels=["sampleA_antisense", "sampleB_sense", "sampleA_sense", "other"])
+    hm.parameters = {
+        "sample_parent_indices": [8, 3, 8, 0],
+        "sample_kinds": ["antisense", "sense", "sense", "unstranded"],
+        "upstream": [1] * 4, "downstream": [1] * 4, "body": [0] * 4,
+        "bin size": [1] * 4, "ref point": ["TSS"] * 4,
+        "min threshold": None, "max threshold": None, "antisense_negated": False,
+    }
+    return hm
+
+
+@pytest.mark.parametrize("per_group", [False, True])
+def test_strand_overlay_renders_paired_and_unpaired_curves(tmp_path, strand_matrix, per_group):
+    profile = deeptools.plotProfile.Profile(
+        strand_matrix, str(tmp_path / "profile.png"), per_group=per_group,
+        overlay_strands=True, plot_type="se", scale_local="plot", truncate_labels="never",
+        color_list=["red", "blue", "green"], y_min=[-10], y_max=[10],
+    )
+    profile.plot_profile()
+
+    assert len(profile.fig.axes) == (2 if per_group else 3)
+    assert profile.sample_columns == [[0, 2], [1], [3]]
+    assert profile.display_sample_labels == ["sampleA", "sampleB", "other"]
+    axis = profile.fig.axes[0]
+    anti, sense = axis.lines[:2]
+    assert anti.get_linestyle() == "--"
+    assert sense.get_linestyle() == "-"
+    assert anti.get_color() == sense.get_color() == "red"
+    np.testing.assert_array_equal(anti.get_ydata(), [3, -9])
+    np.testing.assert_array_equal(sense.get_ydata(), [6, 7])
+    assert axis.get_ylim() == (-10, 10)
+    assert len(axis.collections) == 8
+    handles = profile.fig.axes[-1].get_legend().get_texts()
+    assert [text.get_text() for text in handles][-2:] == ["Sense", "Antisense"]
+
+
+def test_strand_overlay_rejects_incompatible_coordinates(tmp_path, strand_matrix):
+    strand_matrix.parameters["ref point"][2] = "TES"
+    with pytest.raises(RangeScalingError, match="different coordinates"):
+        deeptools.plotProfile.Profile(strand_matrix, str(tmp_path / "profile.png"), overlay_strands=True)
+
+
+@pytest.mark.parametrize(("options", "message"), [
+    ({"plot_type": "heatmap"}, "supports --plotType"),
+    ({"scale_min_sense": [0]}, "shared y-axis"),
+])
+def test_strand_overlay_rejects_incompatible_options(tmp_path, strand_matrix, options, message):
+    with pytest.raises(RangeScalingError, match=message):
+        deeptools.plotProfile.Profile(
+            strand_matrix, str(tmp_path / "profile.png"), overlay_strands=True, **options)
+
+
+def test_strand_overlay_rejects_ambiguous_and_missing_pairs(strand_matrix):
+    parameters = strand_matrix.parameters
+    parameters["sample_kinds"][0] = "sense"
+    with pytest.raises(RangeScalingError, match="multiple sense columns"):
+        deeptools.plotProfile.strand_overlay_samples(strand_matrix.matrix, parameters)
+    parameters["sample_kinds"][0] = "unstranded"
+    with pytest.raises(RangeScalingError, match="no complete"):
+        deeptools.plotProfile.strand_overlay_samples(strand_matrix.matrix, parameters)
+
+
+def test_strand_overlay_cli_with_scale_groups(tmp_path, monkeypatch, strand_matrix):
+    def read_matrix(hm, *args, **kwargs):
+        hm.matrix = strand_matrix.matrix
+        hm.parameters = strand_matrix.parameters
+
+    monkeypatch.setattr(heatmapper.heatmapper, "read_matrix_file", read_matrix)
+    output = tmp_path / "profile.png"
+    with pytest.warns(UserWarning, match="ignored with --overlayStrands"):
+        deeptools.plotProfile.main([
+            "-m", f"{TEST_DATA}computeMatrix_result1.gz", "-out", str(output),
+            "--overlay-strands", "--scaleGroups", "A", "B", "A", "other",
+            "--scaleStrands", "separate",
+        ])
+    assert output.stat().st_size > 0
