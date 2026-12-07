@@ -6,6 +6,7 @@ import tempfile
 from typing import Any
 
 import numpy as np
+import pytest
 
 import deeptools.computeMatrix2 as cm
 
@@ -1121,3 +1122,139 @@ def test_compute_matrix_refpoint_gtfmgid():
 
     mat_match, mat_diffs = _compare_tab_files(outfile_mat, exp_mat)
     assert mat_match, f"matrix mismatch: {mat_diffs}"
+
+
+def test_signal_path_expansion_and_replicate_grouping(tmp_path):
+    for name in ("rep2.bw", "rep1.bw"):
+        (tmp_path / name).touch()
+
+    groups = cm._expand_signal_groups(
+        [f"{tmp_path}/rep*.bw,{tmp_path}/rep1.bw"],
+        "--signal",
+    )
+
+    assert groups == [[
+        str(tmp_path / "rep1.bw"),
+        str(tmp_path / "rep2.bw"),
+        str(tmp_path / "rep1.bw"),
+    ]]
+
+
+def test_compute_matrix_replicate_mean_and_sd():
+    _, legacy_file = tempfile.mkstemp(suffix=".gz")
+    _, signal_file = tempfile.mkstemp(suffix=".gz")
+    _, variation_file = tempfile.mkstemp(suffix=".gz")
+
+    common = f"""
+    reference-point --regionsFileName {REGIONS_IN1}
+    -b 20 -a 20 --binSize 10
+    """.split()
+    cm.main(common + ["-S", BIGWIG_IN1, BIGWIG_IN2, "-o", legacy_file])
+    cm.main(common + [
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicate-variation", "sd",
+        "--outFileNameVariation", variation_file,
+        "-o", signal_file,
+    ])
+
+    legacy_header, legacy_data = _parse_mat_gz(legacy_file)
+    signal_header, signal_data = _parse_mat_gz(signal_file)
+    variation_header, variation_data = _parse_mat_gz(variation_file)
+    assert variation_header["sample_labels"] == signal_header["sample_labels"]
+    bins = legacy_header["sample_boundaries"][1]
+    for legacy_row, signal_row, variation_row in zip(
+        np.asarray(legacy_data), np.asarray(signal_data), np.asarray(variation_data)
+    ):
+        replicates = np.stack((legacy_row[:bins], legacy_row[bins:]), axis=0)
+        valid = np.isfinite(replicates)
+        counts = valid.sum(axis=0)
+        totals = np.where(valid, replicates, 0.0).sum(axis=0)
+        expected_signal = np.divide(
+            totals,
+            counts,
+            out=np.full(bins, np.nan),
+            where=counts > 0,
+        )
+        expected_variation = np.full(bins, np.nan)
+        both = counts == 2
+        expected_variation[both] = np.abs(
+            replicates[0, both] - replicates[1, both]
+        ) / np.sqrt(2.0)
+        np.testing.assert_allclose(signal_row, expected_signal, equal_nan=True)
+        np.testing.assert_allclose(variation_row, expected_variation, equal_nan=True)
+
+
+def test_compute_matrix_replicate_sum():
+    _, legacy_file = tempfile.mkstemp(suffix=".gz")
+    _, signal_file = tempfile.mkstemp(suffix=".gz")
+    common = f"""
+    reference-point --regionsFileName {REGIONS_IN1}
+    -b 20 -a 20 --binSize 10
+    """.split()
+    cm.main(common + ["-S", BIGWIG_IN1, "-o", legacy_file])
+    cm.main(common + [
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN1}",
+        "--signal-summary", "sum",
+        "-o", signal_file,
+    ])
+
+    _, legacy_data = _parse_mat_gz(legacy_file)
+    _, signal_data = _parse_mat_gz(signal_file)
+    np.testing.assert_allclose(
+        np.asarray(signal_data),
+        np.asarray(legacy_data) * 2,
+        equal_nan=True,
+    )
+
+
+def test_compute_matrix_sense_and_antisense_are_separate_samples():
+    _, output_file = tempfile.mkstemp(suffix=".gz")
+    _, legacy_file = tempfile.mkstemp(suffix=".gz")
+    common = f"""
+    reference-point
+    --regionsFileName {REGIONS_IN1}
+    -b 20 -a 20 --binSize 10
+    """.split()
+    cm.main(common + ["-S", BIGWIG_IN1, BIGWIG_IN2, "-o", legacy_file])
+    args = f"""
+    reference-point
+    --regionsFileName {REGIONS_IN1}
+    --signal-plus {BIGWIG_IN1}
+    --signal-minus {BIGWIG_IN2}
+    --sense --antisense
+    --samplesLabel sample1
+    -b 20 -a 20 --binSize 10
+    -o {output_file}
+    """.split()
+    cm.main(args)
+
+    header, data = _parse_mat_gz(output_file)
+    legacy_header, legacy_data = _parse_mat_gz(legacy_file)
+    assert header["sample_labels"] == ["sample1_sense", "sample1_antisense"]
+    bins = legacy_header["sample_boundaries"][1]
+    with open(REGIONS_IN1) as regions_file:
+        strands = [line.rstrip().split("\t")[5] for line in regions_file]
+    for strand, row, legacy_row in zip(strands, np.asarray(data), np.asarray(legacy_data)):
+        plus = legacy_row[:bins]
+        minus = legacy_row[bins:]
+        sense = row[:bins]
+        antisense = row[bins:]
+        if strand == "-":
+            np.testing.assert_allclose(sense, np.abs(minus), equal_nan=True)
+            np.testing.assert_allclose(antisense, -plus, equal_nan=True)
+        else:
+            np.testing.assert_allclose(sense, plus, equal_nan=True)
+            np.testing.assert_allclose(antisense, -np.abs(minus), equal_nan=True)
+
+
+def test_replicate_variation_rejects_singletons():
+    _, output_file = tempfile.mkstemp(suffix=".gz")
+    args = f"""
+    reference-point
+    --regionsFileName {REGIONS_IN1}
+    --signal {BIGWIG_IN1}
+    --replicate-variation sem
+    -o {output_file}
+    """.split()
+    with pytest.raises(SystemExit):
+        cm.process_args(args)

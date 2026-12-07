@@ -1,4 +1,6 @@
 import argparse
+import glob
+import os
 import signal
 import sys
 from importlib.metadata import version
@@ -101,7 +103,27 @@ def computeMatrixRequiredArgs(args=None):
         metavar="File",
         nargs="+",
         type=existingFile,
-        required=True,
+    )
+    required.add_argument(
+        "--signal",
+        nargs="+",
+        metavar="SAMPLE",
+        help="Unstranded signal samples. Each space-separated value is one sample; "
+        "comma-separated paths within a sample are replicates. Paths, ~, environment "
+        "variables, and glob patterns are expanded by computeMatrix.",
+    )
+    required.add_argument(
+        "--signal-plus",
+        nargs="+",
+        metavar="SAMPLE",
+        help="Plus-strand signal samples, with comma-separated replicates.",
+    )
+    required.add_argument(
+        "--signal-minus",
+        nargs="+",
+        metavar="SAMPLE",
+        help="Minus-strand signal samples, with comma-separated replicates. Values are "
+        "converted to their absolute value before merging or strand mapping.",
     )
     return parser
 
@@ -109,6 +131,14 @@ def computeMatrixRequiredArgs(args=None):
 def computeMatrixOutputArgs(args=None):
     parser = argparse.ArgumentParser(add_help=False)
     output = parser.add_argument_group("Output options")
+    output.add_argument(
+        "--outFileNameVariation",
+        help="Companion gzipped matrix containing per-bin replicate variation. If "
+        "--replicate-variation is enabled and this is omitted, '<outFileName>.variation.gz' "
+        "is used.",
+        metavar="FILE",
+        type=writableFile,
+    )
     output.add_argument(
         "--outFileName",
         "-out",
@@ -274,6 +304,32 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         )
 
     optional.add_argument(
+        "--signal-summary",
+        choices=["mean", "sum"],
+        default="mean",
+        help="How comma-separated replicates and paired plus/minus signals are merged. "
+        "The default is mean.",
+    )
+    optional.add_argument(
+        "--replicate-variation",
+        choices=["none", "sd", "sem"],
+        default="none",
+        help="Optionally write a companion per-bin sample standard deviation (sd) or "
+        "standard error of the mean (sem) matrix across replicates.",
+    )
+    optional.add_argument(
+        "--sense",
+        action="store_true",
+        help="Map plus signal to plus-strand regions and minus signal to minus-strand regions.",
+    )
+    optional.add_argument(
+        "--antisense",
+        action="store_true",
+        help="Map plus signal to minus-strand regions and minus signal to plus-strand "
+        "regions. Values are emitted as negative signal.",
+    )
+
+    optional.add_argument(
         "--binSize",
         "-bs",
         help="Length, in bases, of the non-overlapping "
@@ -412,12 +468,78 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     return parser
 
 
+def _expand_signal_groups(values, option_name):
+    """Expand comma-separated replicate paths without relying on the shell."""
+    groups = []
+    for sample in values or []:
+        paths = []
+        for raw_path in sample.split(","):
+            raw_path = raw_path.strip()
+            if not raw_path:
+                raise argparse.ArgumentTypeError(
+                    f"{option_name} contains an empty replicate path in {sample!r}"
+                )
+            expanded = os.path.expandvars(os.path.expanduser(raw_path))
+            matches = sorted(glob.glob(expanded))
+            if not matches:
+                matches = [expanded]
+            for path in matches:
+                if not os.path.isfile(path):
+                    raise argparse.ArgumentTypeError(
+                        f"{option_name} replicate file does not exist: {path}"
+                    )
+                paths.append(os.path.abspath(path))
+        groups.append(paths)
+    return groups
+
+
 def process_args(args=None):
     parser = parse_arguments()
     if args is None and len(sys.argv) == 1:
         parser.print_help()
         sys.exit(0)
     args = parser.parse_args(args)
+
+    signal_sources = sum(bool(value) for value in (args.scoreFileName, args.signal))
+    stranded = bool(args.signal_plus or args.signal_minus)
+    if signal_sources + stranded == 0:
+        parser.error("one of --scoreFileName, --signal, --signal-plus, or --signal-minus is required")
+    if signal_sources > 1 or (signal_sources and stranded):
+        parser.error("--scoreFileName/--signal cannot be combined with stranded signal options")
+    if args.scoreFileName:
+        args.signal = [[os.path.abspath(path)] for path in args.scoreFileName]
+    else:
+        try:
+            args.signal = _expand_signal_groups(args.signal, "--signal")
+            args.signal_plus = _expand_signal_groups(args.signal_plus, "--signal-plus")
+            args.signal_minus = _expand_signal_groups(args.signal_minus, "--signal-minus")
+        except argparse.ArgumentTypeError as error:
+            parser.error(str(error))
+    args.signal_plus = args.signal_plus or []
+    args.signal_minus = args.signal_minus or []
+    if args.signal_plus and args.signal_minus and len(args.signal_plus) != len(args.signal_minus):
+        parser.error("--signal-plus and --signal-minus must contain the same number of samples")
+    if not (args.sense or args.antisense) and args.signal_plus and args.signal_minus:
+        for index, (plus, minus) in enumerate(zip(args.signal_plus, args.signal_minus), start=1):
+            if len(plus) != len(minus):
+                parser.error(
+                    "plus and minus replicate counts must match when merging sample "
+                    f"{index} without --sense/--antisense"
+                )
+    if (args.sense or args.antisense) and not stranded:
+        parser.error("--sense/--antisense requires --signal-plus and/or --signal-minus")
+    if args.replicate_variation != "none":
+        groups = args.signal or args.signal_plus or args.signal_minus
+        if any(len(group) < 2 for group in groups):
+            parser.error("--replicate-variation requires at least two replicates per sample")
+        if args.signal_plus and any(len(group) < 2 for group in args.signal_plus):
+            parser.error("--replicate-variation requires at least two plus replicates per sample")
+        if args.signal_minus and any(len(group) < 2 for group in args.signal_minus):
+            parser.error("--replicate-variation requires at least two minus replicates per sample")
+        if not args.outFileNameVariation:
+            args.outFileNameVariation = f"{args.outFileName}.variation.gz"
+    elif args.outFileNameVariation:
+        parser.error("--outFileNameVariation requires --replicate-variation sd or sem")
 
     # Ensure before and after region length is positive
     if args.beforeRegionStartLength < 0:
@@ -472,7 +594,13 @@ def main(args=None):
     r_computematrix(
         args.command,
         args.regionsFileName,
-        args.scoreFileName,
+        args.signal,
+        args.signal_plus,
+        args.signal_minus,
+        args.signal_summary,
+        args.replicate_variation,
+        args.sense,
+        args.antisense,
         args.samplesLabel,
         args.beforeRegionStartLength,
         args.afterRegionStartLength,
@@ -500,6 +628,7 @@ def main(args=None):
         args.verbose,
         args.outFileName,
         args.outFileNameMatrix if args.outFileNameMatrix else None,
+        args.outFileNameVariation if args.outFileNameVariation else None,
         sorted_regions_file,
         getattr(args, 'startLabel', 'TSS'),
         getattr(args, 'endLabel', 'TES'),

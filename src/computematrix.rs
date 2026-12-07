@@ -9,18 +9,41 @@ use crate::matrix::writer::{write_matrix, write_matrix_values, write_sorted_regi
 use itertools::Itertools;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
-use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
+use rayon::ThreadPoolBuilder;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug)]
+enum SignalKind {
+    Unstranded,
+    Combined,
+    Sense,
+    Antisense,
+}
+
+#[derive(Clone, Debug)]
+struct SignalSample {
+    label: String,
+    unstranded: Vec<String>,
+    plus: Vec<String>,
+    minus: Vec<String>,
+    kind: SignalKind,
+}
+
 #[pyfunction]
 pub fn r_computematrix(
     py: Python,
-    mode: &str,                           // reference-point or scale-regions
-    regionlis: Py<PyList>,                // python list of region files (bed or gtf)
-    bwlis: Py<PyList>,                    // python list of bigwig files
+    mode: &str,                 // reference-point or scale-regions
+    regionlis: Py<PyList>,      // python list of region files (bed or gtf)
+    signallis: Py<PyList>,      // unstranded samples containing replicate paths
+    signalpluslis: Py<PyList>,  // plus-strand samples containing replicate paths
+    signalminuslis: Py<PyList>, // minus-strand samples containing replicate paths
+    signalsummary: &str,        // mean or sum replicate aggregation
+    replicatevariation: &str,   // none, sd, or sem
+    sense: bool,
+    antisense: bool,
     sampleslabel: Py<PyList>, // python list of sample labels, if empty, use bigwig file names.
     upstream: u32,            // upstream region to consider
     downstream: u32,          // downstream region to consider
@@ -48,6 +71,7 @@ pub fn r_computematrix(
     verbose: bool,        // verbose output.
     ofile: &str,          // npz file to write to.
     outfilenamematrix: Option<String>, // optional raw matrix tab output file
+    outfilenamevariation: Option<String>, // optional replicate variation matrix
     outfilesortedregions: Option<String>, // optional sorted/filtered BED output file
     startlabel: Option<String>, // label for start of region (default "TSS")
     endlabel: Option<String>, // label for end of region (default "TES")
@@ -57,9 +81,15 @@ pub fn r_computematrix(
         .extract(py)
         .expect("Failed to retrieve bed files.");
 
-    let bw_files: Vec<String> = bwlis
+    let signal_groups: Vec<Vec<String>> = signallis
         .extract(py)
-        .expect("Failed to retrieve bigwig filess.");
+        .expect("Failed to retrieve unstranded signal groups.");
+    let plus_groups: Vec<Vec<String>> = signalpluslis
+        .extract(py)
+        .expect("Failed to retrieve plus-strand signal groups.");
+    let minus_groups: Vec<Vec<String>> = signalminuslis
+        .extract(py)
+        .expect("Failed to retrieve minus-strand signal groups.");
 
     let mut samples_label: Vec<String> = sampleslabel
         .extract(py)
@@ -68,25 +98,42 @@ pub fn r_computematrix(
     let sort_using_samples: Vec<u32> = sortusingsamples
         .extract(py)
         .expect("Failed to retrieve the samples to sort on.");
-    // Assert that samples_label equals bw_files, if samples_label is not empty.
+    assert!(["mean", "sum"].contains(&signalsummary));
+    assert!(["none", "sd", "sem"].contains(&replicatevariation));
+    assert!(
+        plus_groups.is_empty()
+            || minus_groups.is_empty()
+            || plus_groups.len() == minus_groups.len(),
+        "--signal-plus and --signal-minus must contain the same number of samples."
+    );
+
+    let base_sample_count = if !signal_groups.is_empty() {
+        signal_groups.len()
+    } else {
+        plus_groups.len().max(minus_groups.len())
+    };
+    assert!(
+        base_sample_count > 0,
+        "No signal files were provided to computeMatrix"
+    );
+
+    // Assert that samples_label equals the biological sample count, before sense/antisense expansion.
     if !samples_label.is_empty() {
         assert_eq!(
             samples_label.len(),
-            bw_files.len(),
-            "Number of samplelabels do not match number of bigwig files."
+            base_sample_count,
+            "Number of sample labels does not match number of signal samples."
         );
     }
-    // Assert that sort_using_samples is smaller or equal to bw_files.
-    assert!(
-        sort_using_samples.len() <= bw_files.len(),
-        "Number of samples to sort on is larger than number of bigwig files provided."
-    );
-    // Get chromosome boundaries from first bigwig file.
-    let chromsizes = chrombounds_from_bw(
-        bw_files
-            .get(0)
-            .expect("No bigwig files were provided to computeMatrix"),
-    );
+
+    let first_file = signal_groups
+        .iter()
+        .chain(plus_groups.iter())
+        .chain(minus_groups.iter())
+        .flat_map(|group| group.iter())
+        .next()
+        .expect("No signal files were provided to computeMatrix");
+    let chromsizes = chrombounds_from_bw(first_file);
     // compute number of columns
     let bpsum = &upstream + &downstream + &unscaled5prime + &unscaled3prime + &regionbodylength;
 
@@ -138,8 +185,7 @@ pub fn r_computematrix(
         match isbed.as_str() {
             "gtf" => panic!("Error: Please provide a bed file for the blacklist."),
             "bed" => {
-                let (bls, _) =
-                    read_bedfile(&blacklist.to_string(), false, &chromsizes);
+                let (bls, _) = read_bedfile(&blacklist.to_string(), false, &chromsizes);
                 let idx = BlacklistIndex::from_regions(&bls);
                 Some(Arc::new(idx))
             }
@@ -154,22 +200,112 @@ pub fn r_computematrix(
     for bed in region_files.iter() {
         let entryname = Path::new(bed)
             .file_stem()
-            .unwrap_or_else(|| panic!("Could not determine a file stem/label for region file '{}'", bed))
+            .unwrap_or_else(|| {
+                panic!(
+                    "Could not determine a file stem/label for region file '{}'",
+                    bed
+                )
+            })
             .to_string_lossy()
             .into_owned();
         regionlabels.push(entryname);
     }
     if samples_label.is_empty() {
-        // no samples labels provided via CLI, retrieve them from bigwig names
-        for bw in bw_files.iter() {
-            let entryname = Path::new(bw)
+        let label_groups = if !signal_groups.is_empty() {
+            &signal_groups
+        } else if !plus_groups.is_empty() {
+            &plus_groups
+        } else {
+            &minus_groups
+        };
+        for group in label_groups {
+            let entryname = Path::new(&group[0])
                 .file_stem()
-                .unwrap_or_else(|| panic!("Could not determine a file stem/label for bigwig file '{}'", bw))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Could not determine a sample label for signal file '{}'",
+                        group[0]
+                    )
+                })
                 .to_string_lossy()
                 .into_owned();
             samples_label.push(entryname);
         }
     }
+
+    let mut signal_samples: Vec<SignalSample> = Vec::new();
+    if !signal_groups.is_empty() {
+        for (index, group) in signal_groups.iter().enumerate() {
+            signal_samples.push(SignalSample {
+                label: samples_label[index].clone(),
+                unstranded: group.clone(),
+                plus: Vec::new(),
+                minus: Vec::new(),
+                kind: SignalKind::Unstranded,
+            });
+        }
+    } else {
+        for index in 0..base_sample_count {
+            let plus = plus_groups.get(index).cloned().unwrap_or_default();
+            let minus = minus_groups.get(index).cloned().unwrap_or_default();
+            if !sense
+                && !antisense
+                && !plus.is_empty()
+                && !minus.is_empty()
+                && plus.len() != minus.len()
+            {
+                panic!(
+                    "Plus and minus replicate counts differ for sample {}",
+                    index + 1
+                );
+            }
+            let base_label = &samples_label[index];
+            if sense {
+                signal_samples.push(SignalSample {
+                    label: if antisense {
+                        format!("{}_sense", base_label)
+                    } else {
+                        base_label.clone()
+                    },
+                    unstranded: Vec::new(),
+                    plus: plus.clone(),
+                    minus: minus.clone(),
+                    kind: SignalKind::Sense,
+                });
+            }
+            if antisense {
+                signal_samples.push(SignalSample {
+                    label: if sense {
+                        format!("{}_antisense", base_label)
+                    } else {
+                        base_label.clone()
+                    },
+                    unstranded: Vec::new(),
+                    plus: plus.clone(),
+                    minus: minus.clone(),
+                    kind: SignalKind::Antisense,
+                });
+            }
+            if !sense && !antisense {
+                signal_samples.push(SignalSample {
+                    label: base_label.clone(),
+                    unstranded: Vec::new(),
+                    plus,
+                    minus,
+                    kind: SignalKind::Combined,
+                });
+            }
+        }
+    }
+    let output_sample_count = signal_samples.len();
+    assert!(
+        sort_using_samples.len() <= output_sample_count,
+        "Number of samples to sort on is larger than number of output samples."
+    );
+    let output_labels = signal_samples
+        .iter()
+        .map(|sample| sample.label.clone())
+        .collect();
     // Define the scaling regions in a struct
     let scale_regions = Scalingregions {
         upstream: upstream,
@@ -178,7 +314,7 @@ pub fn r_computematrix(
         unscaled3prime: unscaled3prime,
         regionbodylength: regionbodylength,
         binsize: binsize,
-        cols_expected: ((bw_files.len() * bpsum as usize) / binsize as usize),
+        cols_expected: ((output_sample_count * bpsum as usize) / binsize as usize),
         bpsum: bpsum,
         missingdata_as_zero: missingdatazero,
         scale: scale,
@@ -188,12 +324,12 @@ pub fn r_computematrix(
         maxthresh: maxthresh,
         referencepoint: valid_referencepoint,
         mode: mode.to_string(),
-        bwfiles: bw_files.len(),
+        bwfiles: output_sample_count,
         avgtype: averagetypebins.to_string(),
         verbose: verbose,
         proc_number: nproc,
         regionlabels: regionlabels,
-        bwlabels: samples_label,
+        bwlabels: output_labels,
         startlabel: startlabel.unwrap_or_else(|| "TSS".to_string()),
         endlabel: endlabel.unwrap_or_else(|| "TES".to_string()),
     };
@@ -205,14 +341,19 @@ pub fn r_computematrix(
     };
     if verbose {
         println!("Region files: {:?}", &region_files);
-        println!("Bigwig files: {:?}", &bw_files);
+        println!("Signal samples: {:?}", &signal_samples);
         println!("Samples labels: {:?}", scale_regions.bwlabels);
         println!("Sort using samples: {:?}", &sort_using_samples);
     }
     let pool = ThreadPoolBuilder::new()
         .num_threads(nproc)
         .build()
-        .unwrap_or_else(|e| panic!("Failed to build a thread pool with {} threads: {}", nproc, e));
+        .unwrap_or_else(|e| {
+            panic!(
+                "Failed to build a thread pool with {} threads: {}",
+                nproc, e
+            )
+        });
 
     // Parse regions from bed files. Note that we retain the name of the bed file (in case there are more then 1)
     // Additionaly, score and strand are also retained, if it's a 3-column bed file we just fill in '.'
@@ -274,28 +415,41 @@ pub fn r_computematrix(
 
     // Discriminate between reference-point and scale-regions mode.
 
-    let matrix: Vec<Vec<f32>> = pool.install(|| {
-        bw_files
+    let signal_files: Vec<String> = signal_samples
+        .iter()
+        .flat_map(|sample| {
+            sample
+                .unstranded
+                .iter()
+                .chain(sample.plus.iter())
+                .chain(sample.minus.iter())
+        })
+        .unique()
+        .cloned()
+        .collect();
+    let file_matrices: HashMap<String, Vec<Vec<f32>>> = pool.install(|| {
+        signal_files
             .par_iter()
-            .map(|i| {
-                bwintervals(
-                    &i,
+            .map(|path| {
+                let values = bwintervals(
+                    path,
                     &regions,
                     &slopregions,
                     &scale_regions,
                     blacklist_index.as_deref(),
-                )
+                );
+                (path.clone(), values)
             })
-            .reduce(
-                || vec![vec![]; regions.len()],
-                |mut acc, vec_of_vecs| {
-                    for (i, inner_vec) in vec_of_vecs.into_iter().enumerate() {
-                        acc[i].extend(inner_vec);
-                    }
-                    acc
-                },
-            )
+            .collect()
     });
+    let (matrix, variation_matrix) = aggregate_signal_matrices(
+        &signal_samples,
+        &regions,
+        &file_matrices,
+        signalsummary,
+        replicatevariation,
+        scale_regions.cols_expected / scale_regions.bwfiles,
+    );
     // Run in the -p sized pool so the parallel matrix writer honours --numberOfProcessors.
     pool.install(|| {
         matrix_dump(
@@ -305,9 +459,11 @@ pub fn r_computematrix(
             regions,
             group_of_region,
             matrix,
+            variation_matrix,
             scale_regions,
             ofile,
             outfilenamematrix,
+            outfilenamevariation,
             outfilesortedregions,
             verbose,
         )
@@ -360,6 +516,163 @@ fn should_skip_row(row: &[f32], scale_regions: &Scalingregions) -> bool {
     false
 }
 
+fn summarize(values: &[f32], method: &str) -> f32 {
+    let finite: Vec<f32> = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect();
+    if finite.is_empty() {
+        return f32::NAN;
+    }
+    match method {
+        "mean" => finite.iter().sum::<f32>() / finite.len() as f32,
+        "sum" => finite.iter().sum(),
+        _ => panic!("Unknown signal summary method: {}", method),
+    }
+}
+
+fn variation(values: &[f32], method: &str) -> f32 {
+    let finite: Vec<f32> = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect();
+    if finite.len() < 2 {
+        return f32::NAN;
+    }
+    let mean = finite.iter().sum::<f32>() / finite.len() as f32;
+    let variance = finite
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f32>()
+        / (finite.len() - 1) as f32;
+    let sd = variance.sqrt();
+    match method {
+        "sd" => sd,
+        "sem" => sd / (finite.len() as f32).sqrt(),
+        _ => f32::NAN,
+    }
+}
+
+fn row_for_file<'a>(
+    file_matrices: &'a HashMap<String, Vec<Vec<f32>>>,
+    path: &str,
+    region_index: usize,
+) -> &'a [f32] {
+    &file_matrices
+        .get(path)
+        .unwrap_or_else(|| panic!("Signal matrix missing for file '{}'", path))[region_index]
+}
+
+fn replicate_rows<'a>(
+    sample: &'a SignalSample,
+    region: &Region,
+    file_matrices: &'a HashMap<String, Vec<Vec<f32>>>,
+    region_index: usize,
+    signal_summary: &str,
+    bins_per_sample: usize,
+) -> Vec<Vec<f32>> {
+    match sample.kind {
+        SignalKind::Unstranded => sample
+            .unstranded
+            .iter()
+            .map(|path| row_for_file(file_matrices, path, region_index).to_vec())
+            .collect(),
+        SignalKind::Sense | SignalKind::Antisense => {
+            let region_is_plus = region.strand != "-";
+            let (paths, from_minus) = match (sample.kind, region_is_plus) {
+                (SignalKind::Sense, true) | (SignalKind::Antisense, false) => (&sample.plus, false),
+                (SignalKind::Sense, false) | (SignalKind::Antisense, true) => (&sample.minus, true),
+                _ => unreachable!(),
+            };
+            if paths.is_empty() {
+                return vec![vec![f32::NAN; bins_per_sample]];
+            }
+            paths
+                .iter()
+                .map(|path| {
+                    let mut row = row_for_file(file_matrices, path, region_index).to_vec();
+                    if from_minus {
+                        row.iter_mut().for_each(|value| *value = value.abs());
+                    }
+                    if matches!(sample.kind, SignalKind::Antisense) {
+                        row.iter_mut().for_each(|value| *value = -*value);
+                    }
+                    row
+                })
+                .collect()
+        }
+        SignalKind::Combined => {
+            let count = sample.plus.len().max(sample.minus.len());
+            (0..count)
+                .map(|replicate| {
+                    (0..bins_per_sample)
+                        .map(|bin| {
+                            let mut values = Vec::with_capacity(2);
+                            if let Some(path) = sample.plus.get(replicate) {
+                                values.push(row_for_file(file_matrices, path, region_index)[bin]);
+                            }
+                            if let Some(path) = sample.minus.get(replicate) {
+                                values.push(
+                                    row_for_file(file_matrices, path, region_index)[bin].abs(),
+                                );
+                            }
+                            summarize(&values, signal_summary)
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+    }
+}
+
+fn aggregate_signal_matrices(
+    samples: &[SignalSample],
+    regions: &[Region],
+    file_matrices: &HashMap<String, Vec<Vec<f32>>>,
+    signal_summary: &str,
+    replicate_variation: &str,
+    bins_per_sample: usize,
+) -> (Vec<Vec<f32>>, Option<Vec<Vec<f32>>>) {
+    let with_variation = replicate_variation != "none";
+    let rows: Vec<(Vec<f32>, Option<Vec<f32>>)> = regions
+        .par_iter()
+        .enumerate()
+        .map(|(region_index, region)| {
+            let mut signal_row = Vec::with_capacity(samples.len() * bins_per_sample);
+            let mut variation_row =
+                with_variation.then(|| Vec::with_capacity(samples.len() * bins_per_sample));
+            for sample in samples {
+                let replicates = replicate_rows(
+                    sample,
+                    region,
+                    file_matrices,
+                    region_index,
+                    signal_summary,
+                    bins_per_sample,
+                );
+                for bin in 0..bins_per_sample {
+                    let values: Vec<f32> = replicates.iter().map(|row| row[bin]).collect();
+                    signal_row.push(summarize(&values, signal_summary));
+                    if let Some(ref mut row) = variation_row {
+                        row.push(variation(&values, replicate_variation));
+                    }
+                }
+            }
+            (signal_row, variation_row)
+        })
+        .collect();
+
+    let signal = rows.iter().map(|(row, _)| row.clone()).collect();
+    let variation = with_variation.then(|| {
+        rows.into_iter()
+            .map(|(_, row)| row.expect("variation row missing"))
+            .collect()
+    });
+    (signal, variation)
+}
+
 fn recompute_regionsizes(
     group_of_region: &[usize],
     scale_regions: &Scalingregions,
@@ -383,10 +696,12 @@ fn recompute_regionsizes(
     let mut slices: Vec<(usize, usize)> = Vec::new();
     let mut cursor = 0usize;
     for label in &scale_regions.regionlabels {
-        let count = *filtered_regionsizes
-            .get(label)
-            .unwrap_or_else(|| panic!("Region label '{}' not found in filtered_regionsizes map", label))
-            as usize;
+        let count = *filtered_regionsizes.get(label).unwrap_or_else(|| {
+            panic!(
+                "Region label '{}' not found in filtered_regionsizes map",
+                label
+            )
+        }) as usize;
         if count > 0 {
             slices.push((cursor, cursor + count - 1));
             cursor += count;
@@ -403,9 +718,11 @@ fn matrix_dump(
     regions: Vec<Region>,
     group_of_region: Vec<usize>,
     mut matrix: Vec<Vec<f32>>,
+    mut variation_matrix: Option<Vec<Vec<f32>>>,
     scale_regions: Scalingregions,
     ofile: &str,
     outfilenamematrix: Option<String>,
+    outfilenamevariation: Option<String>,
     outfilesortedregions: Option<String>,
     verbose: bool,
 ) {
@@ -427,6 +744,12 @@ fn matrix_dump(
         .iter()
         .map(|&i| std::mem::take(&mut matrix[i]))
         .collect();
+    let mut filtered_variation: Option<Vec<Vec<f32>>> = variation_matrix.as_mut().map(|matrix| {
+        keep_indices
+            .iter()
+            .map(|&i| std::mem::take(&mut matrix[i]))
+            .collect()
+    });
     drop(matrix);
     let filtered_regions: Vec<Region> = keep_indices.iter().map(|&i| regions[i].clone()).collect();
     let filtered_group_of_region: Vec<usize> =
@@ -594,6 +917,12 @@ fn matrix_dump(
             .iter()
             .map(|ix| std::mem::take(&mut filtered_matrix[*ix]))
             .collect();
+        let sortedvariation: Option<Vec<Vec<f32>>> = filtered_variation.as_mut().map(|matrix| {
+            sortedix
+                .iter()
+                .map(|ix| std::mem::take(&mut matrix[*ix]))
+                .collect()
+        });
         let sortedregions: Vec<Region> = sortedix
             .into_iter()
             .map(|ix| filtered_regions[ix].clone())
@@ -610,6 +939,20 @@ fn matrix_dump(
             &sortedregions,
             &scale_regions,
         );
+        if let (Some(file_name), Some(matrix)) = (&outfilenamevariation, &sortedvariation) {
+            write_matrix(
+                header_matrix(
+                    &scale_regions,
+                    &filtered_regionsizes,
+                    sortregions,
+                    sortusing,
+                ),
+                matrix,
+                file_name,
+                &sortedregions,
+                &scale_regions,
+            );
+        }
 
         if let Some(ref matrix_file) = outfilenamematrix {
             write_matrix_values(
@@ -641,6 +984,20 @@ fn matrix_dump(
             &filtered_regions,
             &scale_regions,
         );
+        if let (Some(file_name), Some(matrix)) = (&outfilenamevariation, &filtered_variation) {
+            write_matrix(
+                header_matrix(
+                    &scale_regions,
+                    &filtered_regionsizes,
+                    sortregions,
+                    sortusing,
+                ),
+                matrix,
+                file_name,
+                &filtered_regions,
+                &scale_regions,
+            );
+        }
 
         if let Some(ref matrix_file) = outfilenamematrix {
             write_matrix_values(
@@ -659,5 +1016,25 @@ fn matrix_dump(
                 &filtered_regionsizes,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::{summarize, variation};
+
+    #[test]
+    fn replicate_summary_ignores_missing_values() {
+        let values = [1.0, f32::NAN, 3.0];
+        assert_eq!(summarize(&values, "mean"), 2.0);
+        assert_eq!(summarize(&values, "sum"), 4.0);
+    }
+
+    #[test]
+    fn replicate_sd_and_sem_use_sample_variance() {
+        let values = [1.0, 3.0];
+        let expected_sd = 2.0_f32.sqrt();
+        assert!((variation(&values, "sd") - expected_sd).abs() < 1e-6);
+        assert!((variation(&values, "sem") - 1.0).abs() < 1e-6);
     }
 }
