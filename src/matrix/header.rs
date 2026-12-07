@@ -139,6 +139,23 @@ pub fn header_matrix(
         "\"sample_labels\":[\"{}\"],",
         scale_regions.bwlabels.join("\",\"")
     ));
+    headstr.push_str(&format!(
+        "\"sample_kinds\":[\"{}\"],",
+        scale_regions.sample_kinds.join("\",\"")
+    ));
+    headstr.push_str(&format!(
+        "\"replicate_summary\":\"{}\",\"strand_summary\":\"{}\",\"absolute_values\":\"{}\",",
+        scale_regions.replicate_summary,
+        scale_regions.strand_summary,
+        scale_regions.absolute_values
+    ));
+    headstr.push_str(&format!(
+        "\"antisense_negated\":{},\"transform\":\"{}\",\"transform_pseudocount\":\"{}\",\"transform_scope\":\"{}\",",
+        scale_regions.antisense_negated,
+        scale_regions.transform,
+        scale_regions.transform_pseudocount,
+        scale_regions.transform_scope
+    ));
     // Get cumulative sizes for sample boundaries
     let colsize_per_sample = scale_regions.cols_expected / scale_regions.bwfiles;
     let mut samplebounds: Vec<u64> = Vec::new();

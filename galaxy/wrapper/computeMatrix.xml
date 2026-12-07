@@ -27,6 +27,7 @@
             --samplesLabel #echo ' '.join($labels)#
 
             @THREADS@
+            @TRANSFORM_OPTIONS@
 
             #if $output.showOutputSettings == "yes"
                 #if $output.saveMatrix:
@@ -92,6 +93,7 @@
 
         <expand macro="multiple_input_bigwigs" MIN="1" LABEL="Score file" TITLE="Score files"/>
         <expand macro="custom_sample_labels"/>
+        <expand macro="transform_options"/>
 
         <conditional name="mode" >
             <param name="mode_select" type="select"

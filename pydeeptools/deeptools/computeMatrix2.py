@@ -5,7 +5,7 @@ import signal
 import sys
 from importlib.metadata import version
 
-from deeptools import parserCommon
+from deeptools import parserCommon, signal_transform
 from deeptools.hp import r_computematrix
 from deeptools.parserCommon import existingFile, numberOfProcessors, writableFile
 
@@ -304,11 +304,34 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         )
 
     optional.add_argument(
-        "--signal-summary",
+        "--replicate-summary",
         choices=["mean", "sum"],
         default="mean",
-        help="How comma-separated replicates and paired plus/minus signals are merged. "
-        "The default is mean.",
+        help="How comma-separated replicates are summarized. The default is mean.",
+    )
+    optional.add_argument(
+        "--strand-summary",
+        choices=["mean", "sum"],
+        default="sum",
+        help="How summarized plus and minus signals are combined without sense/antisense. "
+        "The default sums strand magnitudes.",
+    )
+    optional.add_argument(
+        "--absolute-values",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Interpret signal values as automatically detected magnitudes, force absolute "
+        "magnitudes, or preserve signed values.",
+    )
+    optional.add_argument(
+        "--absolutely-not",
+        action="store_true",
+        help="Alias for --absolute-values never.",
+    )
+    optional.add_argument(
+        "--no-negation",
+        action="store_true",
+        help="Do not negate antisense output values.",
     )
     optional.add_argument(
         "--replicate-variation",
@@ -328,6 +351,8 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         help="Map plus signal to minus-strand regions and minus signal to plus-strand "
         "regions. Values are emitted as negative signal.",
     )
+
+    signal_transform.add_arguments(parser)
 
     optional.add_argument(
         "--binSize",
@@ -472,9 +497,16 @@ def _expand_signal_groups(values, option_name):
     """Expand comma-separated replicate paths without relying on the shell."""
     groups = []
     for sample in values or []:
+        if sample.strip().lower() == "none":
+            groups.append([])
+            continue
         paths = []
         for raw_path in sample.split(","):
             raw_path = raw_path.strip()
+            if raw_path.lower() == "none":
+                raise argparse.ArgumentTypeError(
+                    f"{option_name} only permits 'none' as a whole-sample placeholder"
+                )
             if not raw_path:
                 raise argparse.ArgumentTypeError(
                     f"{option_name} contains an empty replicate path in {sample!r}"
@@ -517,25 +549,43 @@ def process_args(args=None):
             parser.error(str(error))
     args.signal_plus = args.signal_plus or []
     args.signal_minus = args.signal_minus or []
+    if args.absolutely_not:
+        if args.absolute_values != "auto":
+            parser.error("--absolutely-not cannot be combined with --absolute-values")
+        args.absolute_values = "never"
     if args.signal_plus and args.signal_minus and len(args.signal_plus) != len(args.signal_minus):
         parser.error("--signal-plus and --signal-minus must contain the same number of samples")
-    if not (args.sense or args.antisense) and args.signal_plus and args.signal_minus:
+    if args.signal_plus and args.signal_minus:
         for index, (plus, minus) in enumerate(zip(args.signal_plus, args.signal_minus), start=1):
             if len(plus) != len(minus):
-                parser.error(
-                    "plus and minus replicate counts must match when merging sample "
-                    f"{index} without --sense/--antisense"
+                method_note = (
+                    " This can weight replicate sums toward the side with more replicates."
+                    if args.replicate_summary == "sum" else ""
+                )
+                sys.stderr.write(
+                    f"WARNING: sample {index} has {len(plus)} plus replicates and "
+                    f"{len(minus)} minus replicates.{method_note}\n"
                 )
     if (args.sense or args.antisense) and not stranded:
         parser.error("--sense/--antisense requires --signal-plus and/or --signal-minus")
     if args.replicate_variation != "none":
-        groups = args.signal or args.signal_plus or args.signal_minus
-        if any(len(group) < 2 for group in groups):
+        if args.signal and any(len(group) < 2 for group in args.signal):
             parser.error("--replicate-variation requires at least two replicates per sample")
-        if args.signal_plus and any(len(group) < 2 for group in args.signal_plus):
-            parser.error("--replicate-variation requires at least two plus replicates per sample")
-        if args.signal_minus and any(len(group) < 2 for group in args.signal_minus):
-            parser.error("--replicate-variation requires at least two minus replicates per sample")
+        if args.sense or args.antisense:
+            if args.signal_plus and any(group and len(group) < 2 for group in args.signal_plus):
+                parser.error("--replicate-variation requires at least two plus replicates per sample")
+            if args.signal_minus and any(group and len(group) < 2 for group in args.signal_minus):
+                parser.error("--replicate-variation requires at least two minus replicates per sample")
+        elif stranded:
+            sample_count = max(len(args.signal_plus), len(args.signal_minus))
+            for index in range(sample_count):
+                plus = args.signal_plus[index] if args.signal_plus else []
+                minus = args.signal_minus[index] if args.signal_minus else []
+                if len(plus) + len(minus) < 2:
+                    parser.error(
+                        "--replicate-variation requires at least two total plus/minus "
+                        f"observations for sample {index + 1}"
+                    )
         if not args.outFileNameVariation:
             args.outFileNameVariation = f"{args.outFileName}.variation.gz"
     elif args.outFileNameVariation:
@@ -597,10 +647,16 @@ def main(args=None):
         args.signal,
         args.signal_plus,
         args.signal_minus,
-        args.signal_summary,
+        args.replicate_summary,
+        args.strand_summary,
         args.replicate_variation,
         args.sense,
         args.antisense,
+        args.absolute_values,
+        args.no_negation,
+        args.transform,
+        str(args.transform_pseudocount),
+        args.transform_scope,
         args.samplesLabel,
         args.beforeRegionStartLength,
         args.afterRegionStartLength,

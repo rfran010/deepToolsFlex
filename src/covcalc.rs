@@ -1749,6 +1749,14 @@ pub struct Scalingregions {
     pub bwlabels: Vec<String>,
     pub startlabel: String,
     pub endlabel: String,
+    pub sample_kinds: Vec<String>,
+    pub replicate_summary: String,
+    pub strand_summary: String,
+    pub absolute_values: String,
+    pub antisense_negated: bool,
+    pub transform: String,
+    pub transform_pseudocount: String,
+    pub transform_scope: String,
 }
 
 #[derive(Clone)]

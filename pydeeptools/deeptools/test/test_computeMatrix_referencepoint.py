@@ -1,3 +1,4 @@
+import argparse
 import gzip
 import json
 import math
@@ -11,6 +12,16 @@ import pytest
 import deeptools.computeMatrix2 as cm
 
 ALLOWED_DELTA = 1.0
+ADDITIONAL_SIGNAL_METADATA = {
+    "absolute_values",
+    "antisense_negated",
+    "replicate_summary",
+    "sample_kinds",
+    "strand_summary",
+    "transform",
+    "transform_pseudocount",
+    "transform_scope",
+}
 ROOT = os.path.dirname(os.path.abspath(__file__)) + "/test_data/test_computematrix/"
 REGIONS_IN1 = ROOT + "input_computeMatrix_regions1.bed"
 REGIONS_IN2 = ROOT + "input_computeMatrix_regions2.bed"
@@ -89,7 +100,7 @@ def _compare_mat_gz(observed_file: str, expected_file: str) -> tuple[list[str], 
             header_differences.append(f"Missing key in observed: {key}")
         elif key not in exp_header:
             # scale-regions, no default has no 'startlabel' or 'endlabel' in json header
-            if key == 'startLabel' or key == 'endLabel':
+            if key in {'startLabel', 'endLabel'} | ADDITIONAL_SIGNAL_METADATA:
                 continue
             header_differences.append(f"Missing key in expected: {key}")
         else:
@@ -1140,6 +1151,55 @@ def test_signal_path_expansion_and_replicate_grouping(tmp_path):
     ]]
 
 
+def test_signal_whole_sample_placeholder_is_allowed():
+    assert cm._expand_signal_groups(["none"], "--signal-minus") == [[]]
+
+
+def test_signal_placeholder_within_replicates_is_rejected():
+    with pytest.raises(argparse.ArgumentTypeError, match="whole-sample placeholder"):
+        cm._expand_signal_groups(
+            [f"{BIGWIG_IN1},none"],
+            "--signal-minus",
+        )
+
+
+def test_unequal_strand_replicates_warn_but_are_allowed(capsys, tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal-plus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signal-minus", BIGWIG_IN1,
+        "--replicate-summary", "sum",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert len(args.signal_plus[0]) == 2
+    assert len(args.signal_minus[0]) == 1
+    warning = capsys.readouterr().err
+    assert "2 plus replicates and 1 minus replicates" in warning
+    assert "weight replicate sums" in warning
+
+
+def test_variation_allows_absent_strand_placeholder(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal-plus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signal-minus", "none",
+        "--sense", "--replicate-variation", "sd",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_minus == [[]]
+
+
+def test_combined_variation_counts_plus_and_minus_as_independent_observations(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal-plus", BIGWIG_IN1,
+        "--signal-minus", BIGWIG_IN2,
+        "--replicate-variation", "sd",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.replicate_variation == "sd"
+
+
 def test_compute_matrix_replicate_mean_and_sd():
     _, legacy_file = tempfile.mkstemp(suffix=".gz")
     _, signal_file = tempfile.mkstemp(suffix=".gz")
@@ -1194,7 +1254,7 @@ def test_compute_matrix_replicate_sum():
     cm.main(common + ["-S", BIGWIG_IN1, "-o", legacy_file])
     cm.main(common + [
         "--signal", f"{BIGWIG_IN1},{BIGWIG_IN1}",
-        "--signal-summary", "sum",
+        "--replicate-summary", "sum",
         "-o", signal_file,
     ])
 

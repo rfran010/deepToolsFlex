@@ -119,14 +119,18 @@ def transform_samples(samples, method="none", pseudocount_setting="auto", scope=
     return output
 
 
-def transform_matrix(matrix, sample_boundaries, sample_labels, method, pseudocount_setting, scope):
+def transform_matrix(matrix, sample_boundaries, sample_labels, method, pseudocount_setting, scope,
+                     sample_kinds=None):
     """Transform sample blocks in a computeMatrix matrix in place."""
     boundaries = list(pairwise(sample_boundaries))
     samples = [matrix[:, start:end] for start, end in boundaries]
-    polarities = [
-        "antisense" if label.endswith("_antisense") else "sense" if label.endswith("_sense") else None
-        for label in sample_labels
-    ]
+    if sample_kinds and len(sample_kinds) == len(sample_labels):
+        polarities = [kind if kind in ("sense", "antisense") else None for kind in sample_kinds]
+    else:
+        polarities = [
+            "antisense" if label.endswith("_antisense") else "sense" if label.endswith("_sense") else None
+            for label in sample_labels
+        ]
     transformed = transform_samples(samples, method, pseudocount_setting, scope, sample_labels, polarities)
     for values, (start, end) in zip(transformed, boundaries):
         matrix[:, start:end] = values

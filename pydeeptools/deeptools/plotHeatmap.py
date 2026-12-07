@@ -621,9 +621,14 @@ def main(args=None):
     hm = heatmapper.heatmapper()
     hm.read_matrix_file(args.matrixFile, numberOfProcessors=args.numberOfProcessors)
 
+    if args.transform != 'none' and hm.parameters.get('transform', 'none') != 'none':
+        sys.stderr.write(
+            "WARNING: Applying a plot transformation to a matrix already transformed by "
+            "computeMatrix. This is a second transformation.\n")
     signal_transform.transform_matrix(
         hm.matrix.matrix, hm.matrix.sample_boundaries, hm.matrix.sample_labels,
-        args.transform, args.transform_pseudocount, args.transform_scope)
+        args.transform, args.transform_pseudocount, args.transform_scope,
+        hm.parameters.get('sample_kinds'))
 
     if hm.parameters['min threshold'] is not None or hm.parameters['max threshold'] is not None:
         filterHeatmapValues(hm, hm.parameters['min threshold'], hm.parameters['max threshold'])
