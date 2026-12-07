@@ -96,7 +96,7 @@ The sum of these may be more than the total number of reads. Note that alignment
                          action='store_true')
 
     general.add_argument('--version', action='version',
-                         version='%(prog)s {}'.format(version('deeptools')))
+                         version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     filtering = parser.add_argument_group('Optional arguments')
 

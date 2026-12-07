@@ -6,22 +6,31 @@ from importlib.metadata import version
 def parse_arguments(args=None):
     parser = argparse.ArgumentParser(
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage=argparse.SUPPRESS,
         description="""
-deepTools is a suite of python tools particularly developed for the efficient analysis of
-high-throughput sequencing data, such as ChIP-seq, RNA-seq or MNase-seq.
+------------------------------------------------------------------------
+
+deepToolsFlex is a customized deepTools suite for efficient and flexible analysis of
+high-throughput sequencing data, such as ChIP-seq, RNA-seq, or MNase-seq.
+
+***Development-Fork Disclaimer***
+deepToolsFlex is independently derived from v4.1.0 of the original
+deepTools project (https://github.com/deeptools/deeptools).
+The original deepTools authors and maintainers are not affiliated with,
+responsible for, or endorsing this development version.
+------------------------------------------------------------------------
+When relevant, cite the upstream work of this development version:
+
+    Deboutte W et al. deepTools4: Faster, Scalable, and Modernized Genomic Data Analysis.
+    bioRxiv (2026). doi:10.64898/2026.11.11.765524
+
+    Ramírez F et al. deepTools2: a next generation web server for deep-sequencing data
+    analysis. Nucleic Acids Research (2016). PMID:27079975. doi:10.1093/nar/gkw257
+------------------------------------------------------------------------
 
 Each tool should be called by its own name as in the following example:
 
  $ bamCoverage -b reads.bam -o coverage.bw
-
-If you find deepTools useful for your research please cite as:
-
-Ramírez, Fidel, Devon P. Ryan, Björn Grüning, Vivek Bhardwaj, Fabian Kilpert,
-Andreas S. Richter, Steffen Heyne, Friederike Dündar,
-and Thomas Manke. 2016. "deepTools2: A next Generation Web Server for Deep-Sequencing
-Data Analysis." Nucleic Acids Research, April. doi:10.1093/nar/gkw257.
-
-
 
 [ Tools for BAM and bigWig file processing ]
     multiBamSummary         compute read coverages over bam files. Output used for plotCorrelation or plotPCA
@@ -52,11 +61,11 @@ Data Analysis." Nucleic Acids Research, April. doi:10.1093/nar/gkw257.
     computeMatrixOperations Modifies the output of computeMatrix in a variety of ways.
 
 
-For more information visit: http://deeptools.readthedocs.org
+For more information see the documentation included with the deepToolsFlex repository.
 """)
 
     parser.add_argument('--version', action='version',
-                        version='%(prog)s {}'.format(version('deeptools')))
+                        version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     return parser
 
@@ -68,6 +77,8 @@ def process_args(args=None):
 
 
 def main(args=None):
-    if args is None and len(sys.argv) == 1:
+    if args is None:
+        args = sys.argv[1:]
+    if not args:
         args = ["--help"]
     process_args(args)

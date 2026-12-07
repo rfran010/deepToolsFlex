@@ -76,7 +76,7 @@ def parseArguments(args=None):
 
     parser.add_argument('--version',
                         action='version',
-                        version='%(prog)s {}'.format(version('deeptools')))
+                        version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     args = parser.parse_args(args)
     if args.ignoreForNormalization:

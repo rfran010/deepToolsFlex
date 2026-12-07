@@ -142,7 +142,7 @@ or
         usage='Example usage:\n  computeMatrixOperations dataRange -m input.mat.gz\n\n')
 
     parser.add_argument('--version', action='version',
-                        version='%(prog)s {}'.format(version('deeptools')))
+                        version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     return parser
 

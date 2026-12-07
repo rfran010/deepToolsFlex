@@ -63,7 +63,7 @@ def parseArguments():
                          action='store_true')
 
     general.add_argument('--version', action='version',
-                         version='%(prog)s {}'.format(version('deeptools')))
+                         version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     general.add_argument('--shift',
                          nargs='+',

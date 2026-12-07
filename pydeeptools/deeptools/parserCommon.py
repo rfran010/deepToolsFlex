@@ -319,7 +319,7 @@ def getParentArgParse(args=None, binSize=True, blackList=True):
     optional = parser.add_argument_group('Optional arguments')
 
     optional.add_argument('--version', action='version',
-                          version='%(prog)s {}'.format(version('deeptools')))
+                          version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     if binSize:
         optional.add_argument('--binSize', '-bs',
@@ -561,7 +561,7 @@ def heatmapperOptionalArgs(mode=['heatmap', 'profile'][0]):
     optional.add_argument("--help", "-h", action="help",
                           help="show this help message and exit")
     optional.add_argument('--version', action='version',
-                          version='%(prog)s {}'.format(version('deeptools')))
+                          version='%(prog)s {}'.format(version('deepToolsFlex')))
     optional.add_argument('--numberOfProcessors', '-p',
                           help='Number of processors to use for reading the matrix. Type "max/2" to '
                           'use half the maximum number of processors or "max" '

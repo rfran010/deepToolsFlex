@@ -12,7 +12,7 @@ bindings = "pyo3"
 features = ["python"]
 
 [project]
-name = "deeptools"
+name = "deepToolsFlex"
 version = "4.1.0"
 authors = [
     {name="Vivek Bhardwaj"},
@@ -47,7 +47,7 @@ dependencies = [
     "maturin",
     "pyyaml >= 6.0",
 ]
-description = "Useful tools for exploring deep sequencing data."
+description = "A flexible deepTools 4 fork with stranded signals, transformations, configurable defaults, and bulk inputs."
 license = {file = "LICENSE.txt"}
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -74,9 +74,9 @@ docs = [
     "myst-parser >= 3.0.0",
 ]
 [project.urls]
-homepage = "https://pypi.python.org/pypi/deepTools/"
-documentation = "https://deeptools.readthedocs.io/en/latest/"
-repository = "https://github.com/deeptools/deepTools"
+homepage = "https://github.com/rfran010/deepToolsFlex"
+documentation = "https://github.com/rfran010/deepToolsFlex/tree/master/docs"
+repository = "https://github.com/rfran010/deepToolsFlex"
 
 [tool.setuptools]
 packages = ["deeptools"]
@@ -93,6 +93,10 @@ bigwigAverage = "deeptools.bigwigAverage:main"
 bigwigCompare = "deeptools.bigwigCompare:main"
 computeMatrixOperations = "deeptools.computeMatrixOperations:main"
 deeptools = "deeptools.deeptools_list_tools:main"
+deepTools = "deeptools.deeptools_list_tools:main"
+deepToolsFlex = "deeptools.deeptools_list_tools:main"
+deeptools-flex = "deeptools.deeptools_list_tools:main"
+deeptoolsflex = "deeptools.deeptools_list_tools:main"
 estimateReadFiltering = "deeptools.estimateReadFiltering:main"
 estimateScaleFactor = "deeptools.estimateScaleFactor:main"
 multiBigwigSummary = "deeptools.multiBigwigSummary:main"
@@ -126,7 +130,7 @@ openssl = "*"
 pkg-config = "*"
 py-spy = "*"
 [tool.pixi.pypi-dependencies]
-deeptools = { path = ".", editable = true, extras = ['actions', 'docs'] }
+deeptoolsflex = { path = ".", editable = true, extras = ['actions', 'docs'] }
 [tool.pixi.activation.env]
 LIBCLANG_PATH = "$CONDA_PREFIX/lib"
 OPENSSL_NO_VENDOR = "1"

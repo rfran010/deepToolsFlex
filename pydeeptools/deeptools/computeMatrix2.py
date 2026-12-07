@@ -38,7 +38,7 @@ $ computeMatrix scale-regions --help
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {}".format(version("deeptools")),
+        version="%(prog)s {}".format(version("deepToolsFlex")),
     )
 
     subparsers = parser.add_subparsers(title="Commands", dest="command", metavar="")
@@ -185,7 +185,7 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     optional.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {}".format(version("deeptools")),
+        version="%(prog)s {}".format(version("deepToolsFlex")),
     )
 
     if case == "scale-regions":
