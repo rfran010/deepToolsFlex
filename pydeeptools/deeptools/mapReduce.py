@@ -136,7 +136,7 @@ def mapReduce(staticArgs, func, chromSize,
         if verbose:
             print(f"using {numberOfProcessors} processors for {len(TASKS)} "
                    "number of tasks")
-        random.shuffle(TASKS)
+        random.Random(197).shuffle(TASKS)
         pool = multiprocessing.Pool(numberOfProcessors)
         res = pool.map_async(func, TASKS).get(9999999)
         pool.close()
