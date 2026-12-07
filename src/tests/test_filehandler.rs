@@ -1,5 +1,6 @@
+use crate::covcalc::Gtfparse;
 use crate::covcalc::Revalue;
-use crate::filehandler::{is_bed_or_gtf, read_bedfile};
+use crate::filehandler::{is_bed_or_gtf, read_bedfile, read_gtffile};
 use std::collections::HashMap;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -8,6 +9,36 @@ fn write_bed(contents: &str) -> NamedTempFile {
     let mut f = NamedTempFile::new().expect("Failed to create temp BED file");
     write!(f, "{}", contents).expect("Failed to write temp BED file");
     f
+}
+
+#[test]
+fn test_metagene_keeps_duplicate_identifiers_on_different_chromosomes_separate() {
+    let gtf = write_bed(
+        "chr4\ttest\tgene\t101\t200\t.\t+\t.\tgene_name \"shared\";\n\
+         chr4\ttest\texon\t101\t120\t.\t+\t.\tgene_name \"shared\";\n\
+         GL456350.1\ttest\tgene\t301\t400\t.\t+\t.\tgene_name \"shared\";\n\
+         GL456350.1\ttest\texon\t301\t330\t.\t+\t.\tgene_name \"shared\";\n",
+    );
+    let chrom_names = ["chr4".to_string(), "GL456350.1".to_string()];
+    let gtfparse = Gtfparse {
+        metagene: true,
+        txnid: "gene".to_string(),
+        exonid: "exon".to_string(),
+        txniddesignator: "gene_name".to_string(),
+    };
+
+    let (regions, (_, entries)) = read_gtffile(
+        &gtf.path().to_string_lossy().into_owned(),
+        &gtfparse,
+        chrom_names.iter().collect(),
+    );
+
+    assert_eq!(entries, 2);
+    assert_eq!(regions.len(), 2);
+    assert_eq!(regions[0].name, "shared");
+    assert_eq!(regions[1].name, "shared");
+    assert_eq!(regions[0].chrom, "chr4");
+    assert_eq!(regions[1].chrom, "GL456350.1");
 }
 
 #[test]

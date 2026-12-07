@@ -179,17 +179,17 @@ pub fn read_gtffile(
     let mut regions: Vec<Region> = Vec::new();
     let mut names: HashMap<String, u32> = HashMap::new();
     let mut entries: u32 = 0;
-    let mut txnids: Vec<String> = Vec::new();
+    let mut txnids: Vec<(String, String, String)> = Vec::new();
 
     let gtffile = open_bed_or_gtf_reader(gtf_file);
 
     if gtfparse.metagene {
         // metagene implementation - more work here.
-        let mut txn_hash: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
-        let mut txn_strand: HashMap<String, String> = HashMap::new();
-        let mut txn_chrom: HashMap<String, String> = HashMap::new();
+        // The selected identifier is display metadata and need not be globally unique.
+        // Keep loci on different chromosomes or strands as independent metagenes.
+        let mut txn_hash: HashMap<(String, String, String), Vec<(u32, u32)>> = HashMap::new();
         // Store transcript-level coordinates as fallback when no exon entries exist.
-        let mut txn_transcript: HashMap<String, (u32, u32)> = HashMap::new();
+        let mut txn_transcript: HashMap<(String, String, String), (u32, u32)> = HashMap::new();
 
         for line in gtffile.lines() {
             let line =
@@ -225,56 +225,33 @@ pub fn read_gtffile(
                         gtfparse.txniddesignator, line
                     )
                 });
-                if !txnids.contains(&tid) {
-                    txnids.push(tid.clone());
+                let key = (tid, fields[0].to_string(), fields[6].to_string());
+                if !txnids.contains(&key) {
+                    txnids.push(key.clone());
                 }
 
-                let txnentry = txn_hash.entry(tid.clone()).or_insert(Vec::new());
-                if txn_strand.contains_key(&tid) {
-                    assert_eq!(
-                        txn_strand.get(&tid).expect(
-                            "Transcript id vanished from txn_strand map between check and get"
-                        ),
-                        fields[6]
-                    );
-                } else {
-                    txn_strand.insert(tid.clone(), fields[6].to_string());
-                }
-                if txn_chrom.contains_key(&tid) {
-                    assert_eq!(
-                        txn_chrom.get(&tid).expect(
-                            "Transcript id vanished from txn_chrom map between check and get"
-                        ),
-                        fields[0]
-                    );
-                } else {
-                    txn_chrom.insert(tid.clone(), fields[0].to_string());
-                }
+                let txnentry = txn_hash.entry(key).or_default();
                 txnentry.push((start, end));
             } else if feature == gtfparse.txnid {
                 // Store transcript-level coordinates as fallback.
                 if let Some(tid) = txnid {
-                    if !txn_strand.contains_key(&tid) {
-                        txn_strand.insert(tid.clone(), fields[6].to_string());
-                    }
-                    if !txn_chrom.contains_key(&tid) {
-                        txn_chrom.insert(tid.clone(), fields[0].to_string());
-                    }
-                    txn_transcript.insert(tid, (start, end));
+                    let key = (tid, fields[0].to_string(), fields[6].to_string());
+                    txn_transcript.insert(key, (start, end));
                 }
             }
         }
 
         // Also pull in transcript IDs that have no exon entries.
-        for tid in txn_transcript.keys() {
-            if !txnids.contains(tid) {
-                txnids.push(tid.clone());
+        for key in txn_transcript.keys() {
+            if !txnids.contains(key) {
+                txnids.push(key.clone());
             }
         }
 
-        for txnid in txnids.into_iter() {
-            let has_exons = txn_hash.contains_key(&txnid);
-            let has_transcript = txn_transcript.contains_key(&txnid);
+        for key in txnids.into_iter() {
+            let has_exons = txn_hash.contains_key(&key);
+            let has_transcript = txn_transcript.contains_key(&key);
+            let (txnid, chrom, strand) = &key;
 
             if has_exons && !has_transcript {
                 continue;
@@ -282,39 +259,31 @@ pub fn read_gtffile(
 
             let (starts, ends) = if has_exons {
                 let txnentry = txn_hash
-                    .get_mut(&txnid)
+                    .get_mut(&key)
                     .expect("Transcript id vanished from txn_hash map between check and get");
                 txnentry.sort_by(|a, b| a.0.cmp(&b.0));
                 txnentry.iter().map(|(s, e)| (*s, *e)).unzip()
             } else {
                 // No exons, fall back to transcript-level coordinates.
                 let (s, e) = txn_transcript
-                    .get(&txnid)
+                    .get(&key)
                     .expect("Transcript id vanished from txn_transcript map between check and get");
                 (vec![*s], vec![*e])
             };
             let length: u32 = starts.iter().zip(ends.iter()).map(|(s, e)| e - s).sum();
-            let chrom = txn_chrom
-                .get(&txnid)
-                .unwrap_or_else(|| panic!("Transcript '{}' has no chromosome recorded", txnid))
-                .to_string();
-
-            if !chroms.contains(&&chrom.to_string()) {
+            if !chroms.contains(&chrom) {
                 println!(
                     "Warning, region {} not found in at least one of the bigwig/bam files. Skipping {}.",
                     chrom, txnid
                 );
             } else {
                 regions.push(Region {
-                    chrom,
+                    chrom: chrom.clone(),
                     start: Revalue::V(starts),
                     end: Revalue::V(ends),
                     score: ".".to_string(),
-                    strand: txn_strand
-                        .get(&txnid)
-                        .unwrap_or_else(|| panic!("Transcript '{}' has no strand recorded", txnid))
-                        .to_string(),
-                    name: txnid.to_string(),
+                    strand: strand.clone(),
+                    name: txnid.clone(),
                     regionlength: length,
                 });
                 entries += 1;
