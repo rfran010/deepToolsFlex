@@ -1,6 +1,7 @@
 import os
 from tempfile import NamedTemporaryFile
 
+import pytest
 from matplotlib.testing.compare import compare_images
 
 import deeptools.plotProfile
@@ -43,7 +44,8 @@ def test_plotProfile_default():
     """Image comparison test for default plotProfile output."""
 
     args = (
-        f"--matrixFile {TEST_DATA}computeMatrix_result1.gz"
+        f"--matrixFile {TEST_DATA}computeMatrix_result1.gz "
+        "--truncate-labels never"
     ).split()
 
     plotfile = run_plotProfile(args)
@@ -66,7 +68,7 @@ def test_plotProfile_ggplot():
 
     args = (
         f"--matrixFile {TEST_DATA}computeMatrix_result1.gz "
-        "--ggplot"
+        "--ggplot --truncate-labels never"
     ).split()
 
     plotfile = run_plotProfile(args)
@@ -82,3 +84,30 @@ def test_plotProfile_ggplot():
 
     finally:
         print(plotfile)
+
+
+@pytest.mark.parametrize("plot_type", ["lines", "heatmap", "overlapped_lines"])
+def test_plotProfile_classic_view_render_modes(plot_type):
+    args = [
+        "--matrixFile", f"{TEST_DATA}computeMatrix_result1.gz",
+        "--classic-view", "--truncate-labels", "always",
+        "--plotType", plot_type,
+    ]
+    plotfile = run_plotProfile(args)
+    try:
+        assert os.path.getsize(plotfile) > 0
+    finally:
+        cleanup(plotfile)
+
+
+def test_plotProfile_classic_preserves_zero_rotation():
+    classic = deeptools.plotProfile.process_args([
+        "--matrixFile", f"{TEST_DATA}computeMatrix_result1.gz",
+        "--outFileName", "unused.png", "--classic-view",
+    ])
+    modern = deeptools.plotProfile.process_args([
+        "--matrixFile", f"{TEST_DATA}computeMatrix_result1.gz",
+        "--outFileName", "unused.png",
+    ])
+    assert classic.label_rotation == 0
+    assert modern.label_rotation == 45

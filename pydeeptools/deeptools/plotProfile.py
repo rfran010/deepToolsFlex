@@ -17,6 +17,7 @@ from deeptools import (
 )
 from deeptools.computeMatrixOperations import filterHeatmapValues
 from deeptools.heatmapper_utilities import getProfileTicks, justify_text, plot_single
+from deeptools.label_utils import LabelTruncator
 
 debug = 0
 plt.ioff()
@@ -39,6 +40,10 @@ def parse_arguments(args=None):
         usage='plotProfile -m matrix.gz\n'
         'help: plotProfile -h / plotProfile --help')
 
+    parser.add_argument('--classic-view', action='store_true',
+                        help='Use the deepTools 3.5.6 plotProfile rendering style while retaining current matrix compatibility.')
+    parser.add_argument('--truncate-labels', choices=['always', 'never', 'auto', 'smart'], default='always',
+                        help='Truncate sample and region labels using 15 characters per 4 cm; smart extracts shared file structure.')
     return parser
 
 
@@ -74,7 +79,7 @@ def process_args(args=None):
     elif args.plotHeight > 100:
         args.plotHeight = 100
 
-    if not args.label_rotation:
+    if not args.label_rotation and not args.classic_view:
         args.label_rotation=45.0
     else:
         args.label_rotation= args.label_rotation
@@ -101,7 +106,7 @@ class Profile:
                  legend_location='upper-right',
                  plots_per_row=8,
                  label_rotation=45,
-                 dpi=200):
+                 dpi=200, classic_view=False, truncate_labels='always'):
         """
         Using the hm matrix, makes a line plot
         either per group or per sample
@@ -151,6 +156,9 @@ class Profile:
         self.plots_per_row = plots_per_row
         self.label_rotation = label_rotation
         self.dpi = dpi
+        self.classic_view = classic_view
+        self.truncate_labels = truncate_labels
+        self.label_truncator = LabelTruncator(hm.matrix, truncate_labels, plot_width, plot_height, per_group)
 
         # Honor reference point labels from computeMatrix
         if reference_point_label is None:
@@ -188,6 +196,21 @@ class Profile:
             self.start_label = [self.start_label] * nSamples
         if not isinstance(self.end_label, list):
             self.end_label = [self.end_label] * nSamples
+
+    def format_title(self, label, index):
+        role = 'region' if self.per_group else 'sample'
+        if not self.classic_view and self.truncate_labels != 'smart':
+            label = str(label).replace('.bed', '').replace('.bw', '')
+        label = self.label_truncator.column(label, role, index)
+        if not self.classic_view and self.truncate_labels == 'never' and role == 'sample':
+            label = justify_text(label, 20)
+        return label
+
+    def format_line_label(self, label, index):
+        role = 'sample' if self.per_group else 'region'
+        if not self.classic_view and self.truncate_labels != 'smart':
+            label = str(label).replace('.bed', '').replace('.bw', '')
+        return self.label_truncator.profile_line(label, role, index)
 
     def getTicks(self, idx):
         """
@@ -231,9 +254,9 @@ class Profile:
                 labelleft=True)
 
             if self.per_group:
-                title = self.hm.matrix.group_labels[plot]
+                title = self.format_title(self.hm.matrix.group_labels[plot], plot)
             else:
-                title = self.hm.matrix.sample_labels[plot]
+                title = self.format_title(self.hm.matrix.sample_labels[plot], plot)
 
             vmin = np.inf
             vmax = -np.inf
@@ -278,6 +301,7 @@ class Profile:
                     label = sub_matrix['sample']
                 else:
                     label = sub_matrix['group']
+                label = self.format_line_label(label, data_idx)
 
                 ma = sub_matrix['matrix']
                 try:
@@ -375,10 +399,10 @@ class Profile:
                 labelleft=True)
 
             if self.per_group:
-                title = self.hm.matrix.group_labels[plot].replace('.bed','')
+                title = self.format_title(self.hm.matrix.group_labels[plot], plot)
                 tickIdx = plot % self.hm.matrix.get_num_samples()
             else:
-                title = self.hm.matrix.sample_labels[plot].replace('.bw','')
+                title = self.format_title(self.hm.matrix.sample_labels[plot], plot)
                 tickIdx = plot
             ax.set_title(title)
             mat = []  # when drawing a heatmap (in contrast to drawing lines)
@@ -395,9 +419,10 @@ class Profile:
                 sub_matrix = self.hm.matrix.get_matrix(row, col)
 
                 if self.per_group:
-                    label = sub_matrix['sample'].replace('.bed','')
+                    label = sub_matrix['sample']
                 else:
-                    label = sub_matrix['group'].replace('.bed','')
+                    label = sub_matrix['group']
+                label = self.format_line_label(label, data_idx)
                 labels.append(label)
                 mat.append(np.ma.__getattribute__(self.averagetype)(sub_matrix['matrix'], axis=0))
             img = ax.imshow(np.vstack(mat), interpolation='nearest',
@@ -450,13 +475,16 @@ class Profile:
             self.y_max = [None]
 
         if not self.color_list:
-            cmap_plot = plt.get_cmap('gnuplot')
+            cmap_plot = plt.get_cmap('jet' if self.classic_view else 'gnuplot')
             if self.numlines > 1:
                 # kmeans, so we need to color by cluster
                 self.color_list = cmap_plot(np.arange(self.numlines, dtype=float) / float(self.numlines))
             else:
-                self.color_list1 =  np.tile(cmap_plot(np.arange(self.numplots, dtype=float) / float(self.numplots))[0], self.numplots)
-                self.color_list = self.color_list1.reshape(self.numplots, 4)
+                plot_colors = cmap_plot(np.arange(self.numplots, dtype=float) / float(self.numplots))
+                if self.classic_view:
+                    self.color_list = plot_colors
+                else:
+                    self.color_list = np.tile(plot_colors[0], self.numplots).reshape(self.numplots, 4)
         if (self.numlines > 1 and len(self.color_list) < self.numlines) or\
            (self.numlines == 1 and len(self.color_list) < self.numplots):
             sys.exit("\nThe given list of colors is too small, "
@@ -481,12 +509,12 @@ class Profile:
                 ax = self.fig.add_subplot(self.grids[row, col])
 
             if self.per_group:
-                title = self.hm.matrix.group_labels[plot].replace('.bed','')
+                title = self.format_title(self.hm.matrix.group_labels[plot], plot)
                 if row != 0 and len(self.y_min) == 1 and len(self.y_max) == 1:
                     plt.setp(ax.get_yticklabels(), visible=False)
                 tickIdx = plot % self.hm.matrix.get_num_samples()
             else:
-                title = justify_text(self.hm.matrix.sample_labels[plot].replace('.bw',''), 20)
+                title = self.format_title(self.hm.matrix.sample_labels[plot], plot)
                 if col != 0 and len(self.y_min) == 1 and len(self.y_max) == 1:
                     plt.setp(ax.get_yticklabels(), visible=False)
                 tickIdx = plot
@@ -505,9 +533,10 @@ class Profile:
                 sub_matrix = self.hm.matrix.get_matrix(_row, _col)
 
                 if self.per_group:
-                    label = sub_matrix['sample'].replace('.bw','')
+                    label = sub_matrix['sample']
                 else:
-                    label = sub_matrix['group'].replace('.bed','')
+                    label = sub_matrix['group']
+                label = self.format_line_label(label, data_idx)
 
                 if self.numlines > 1:
                     coloridx = data_idx
@@ -542,16 +571,20 @@ class Profile:
             ticks[-1].label1.set_horizontalalignment('right')
 
             handles, labels = ax.get_legend_handles_labels()
-
-            Label =  [justify_text(label, 100) for label in labels]
+            legend_labels = [justify_text(label, 100) for label in labels]
 
             if first and self.y_axis_label != '':
                 ax.set_ylabel(self.y_axis_label)
             if first and (self.plot_type not in ['heatmap', 'overlapped_lines']) and (len(self.y_min) == 1) and (len(self.y_max) == 1):
+                if self.classic_view:
+                    ax.legend(loc=self.legend_location.replace('-', ' '), ncol=1,
+                              frameon=False, prop=self.font_p, markerscale=.5)
                 first = False
             ax_list.append(ax)
 
-        ax_list[-1].legend(handles, Label, loc=self.legend_location.replace('-', ' '), bbox_to_anchor=(0.5, -0.18), ncol=1, frameon=False, prop={'size': 7})
+        if not self.classic_view:
+            ax_list[-1].legend(handles, legend_labels, loc=self.legend_location.replace('-', ' '),
+                               bbox_to_anchor=(0.5, -0.18), ncol=1, frameon=False, prop={'size': 7})
 
 
         # It turns out that set_ylim only takes float64s
@@ -570,10 +603,13 @@ class Profile:
                 lims = (lims[0], lims[0] + 1)
             subplot.set_ylim(lims)
 
-        # plt.subplots_adjust(wspace=0.05, hspace=0.3)
-        plt.subplots_adjust(wspace=0.2, hspace=0.6)
+        if self.classic_view:
+            plt.subplots_adjust(wspace=0.05, hspace=0.3)
+        else:
+            plt.subplots_adjust(wspace=0.2, hspace=0.6)
         plt.tight_layout()
-        plt.savefig(self.out_file_name, dpi=self.dpi, format=self.image_format, bbox_inches='tight', pad_inches=0.1,)
+        save_options = {} if self.classic_view else {'bbox_inches': 'tight', 'pad_inches': 0.1}
+        plt.savefig(self.out_file_name, dpi=self.dpi, format=self.image_format, **save_options)
         plt.close()
 
 def main(args=None):
@@ -639,7 +675,9 @@ def main(args=None):
                    legend_location=args.legendLocation,
                    plots_per_row=args.numPlotsPerRow,
                    label_rotation=args.label_rotation,
-                   dpi=args.dpi)
+                   dpi=args.dpi,
+                   classic_view=args.classic_view,
+                   truncate_labels=args.truncate_labels)
 
     if args.plotType == 'heatmap':
         prof.plot_heatmap()

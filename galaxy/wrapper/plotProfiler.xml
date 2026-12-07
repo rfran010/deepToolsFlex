@@ -35,6 +35,8 @@
                 #end if
                 @PLOTWIDTHHEIGHT@
                 --plotType '$advancedOpt.plotType'
+                $advancedOpt.classicView
+                --truncate-labels '$advancedOpt.truncateLabels'
 
                 #if str($advancedOpt.colors).strip() != "":
                     --colors #echo ' '.join( ["'%s'" % $color for $color in $advancedOpt.colors.split()] )#
@@ -97,6 +99,14 @@
             </param>
             <param argument="--numPlotsPerRow" type="integer" value="8" min="1"
                 label="Number of plots per row" help="" />
+            <param name="classicView" argument="--classic-view" type="boolean" truevalue="--classic-view" falsevalue=""
+                label="Use the deepTools 3.5.6 classic rendering style" />
+            <param name="truncateLabels" argument="--truncate-labels" type="select" label="Label truncation mode">
+                <option value="always" selected="true">always</option>
+                <option value="never">never</option>
+                <option value="auto">auto</option>
+                <option value="smart">smart</option>
+            </param>
 
             <param argument="--outFileNameData" type="boolean" label="Save the data underlying the average profile"
                 help="This option will create an additional output file." />
