@@ -123,6 +123,17 @@ def test_plotHeatmap_grouped_ranges_and_zero_bounds():
         cleanup(plotfile)
 
 
+def test_plotHeatmap_camel_case_rendering_aliases():
+    plotfile = run_plotHeatmap([
+        "--matrixFile", f"{TEST_DATA}/computeMatrix_result1.gz",
+        "--classicView", "--truncateLabels", "never",
+    ])
+    try:
+        assert os.path.getsize(plotfile) > 0
+    finally:
+        cleanup(plotfile)
+
+
 def test_global_multisample_scale_uses_one_side_colorbar(monkeypatch):
     calls = []
     original = matplotlib.figure.Figure.colorbar

@@ -1211,6 +1211,37 @@ def test_explicit_sample_labels_override_replicate_label_mode(tmp_path):
     assert args.samplesLabel == ["chosen-label"]
 
 
+def test_camel_case_signal_processing_aliases(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signalPlus", BIGWIG_IN1,
+        "--signalMinus", BIGWIG_IN2,
+        "--replicateSummary", "sum",
+        "--strandSummary", "mean",
+        "--absolutelyNot",
+        "--noNegation",
+        "--replicateVariation", "none",
+        "--replicateLabels", "seq",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_plus == [[BIGWIG_IN1]]
+    assert args.signal_minus == [[BIGWIG_IN2]]
+    assert args.replicate_summary == "sum"
+    assert args.strand_summary == "mean"
+    assert args.absolute_values == "never"
+    assert args.no_negation
+    assert args.replicate_variation == "none"
+    assert args.replicate_labels == "seq"
+
+    absolute_args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", BIGWIG_IN1,
+        "--absoluteValues", "always",
+        "-o", str(tmp_path / "absolute-matrix.gz"),
+    ])
+    assert absolute_args.absolute_values == "always"
+
+
 def test_auto_replicate_labels_are_generated_before_rust(tmp_path):
     args = cm.process_args([
         "reference-point", "-R", REGIONS_IN1,

@@ -102,6 +102,17 @@ def test_plotProfile_local_ranges_and_zero_bound():
         cleanup(plotfile)
 
 
+def test_plotProfile_camel_case_rendering_aliases():
+    plotfile = run_plotProfile([
+        "--matrixFile", f"{TEST_DATA}computeMatrix_result1.gz",
+        "--classicView", "--truncateLabels", "never",
+    ])
+    try:
+        assert os.path.getsize(plotfile) > 0
+    finally:
+        cleanup(plotfile)
+
+
 def test_per_group_heatmap_uses_each_group_range(tmp_path, monkeypatch):
     matrix = heatmapper._matrix(
         regions=[

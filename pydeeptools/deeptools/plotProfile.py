@@ -42,9 +42,9 @@ def parse_arguments(args=None):
         usage='plotProfile -m matrix.gz\n'
         'help: plotProfile -h / plotProfile --help')
 
-    parser.add_argument('--classic-view', action='store_true',
+    parser.add_argument('--classic-view', '--classicView', action='store_true',
                         help='Use the deepTools 3.5.6 plotProfile rendering style while retaining current matrix compatibility.')
-    parser.add_argument('--truncate-labels', choices=['always', 'never', 'auto', 'smart'], default='always',
+    parser.add_argument('--truncate-labels', '--truncateLabels', choices=['always', 'never', 'auto', 'smart'], default='always',
                         help='Truncate sample and region labels using 15 characters per 4 cm; smart extracts shared file structure.')
     add_config_arguments(parser)
     return parser

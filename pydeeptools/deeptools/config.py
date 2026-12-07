@@ -18,7 +18,8 @@ def add_config_arguments(parser):
         help="YAML or JSON file containing tool-scoped default option values. Explicit command-line options take precedence.",
     )
     group.add_argument(
-        "--file-parameters", "--bulk-supply", metavar="FILE",
+        "--file-parameters", "--fileParameters", "--bulk-supply", "--bulkSupply",
+        metavar="FILE",
         help="Bulk option values in YAML, JSON, or a header-based delimited table. The format is detected automatically.",
     )
     return parser
@@ -41,7 +42,7 @@ def _extract_control(argv, names):
             option = f"--{name}"
             aliases = [option]
             if name == "file-parameters":
-                aliases.append("--bulk-supply")
+                aliases.extend(("--fileParameters", "--bulk-supply", "--bulkSupply"))
             if token in aliases:
                 if idx + 1 >= len(argv):
                     raise ValueError(f"{token} requires a file name")

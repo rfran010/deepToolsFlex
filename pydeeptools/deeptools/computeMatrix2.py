@@ -118,13 +118,13 @@ def computeMatrixRequiredArgs(args=None):
         "variables, and glob patterns are expanded by computeMatrix.",
     )
     required.add_argument(
-        "--signal-plus",
+        "--signal-plus", "--signalPlus",
         nargs="+",
         metavar="SAMPLE",
         help="Plus-strand signal samples, with comma-separated replicates.",
     )
     required.add_argument(
-        "--signal-minus",
+        "--signal-minus", "--signalMinus",
         nargs="+",
         metavar="SAMPLE",
         help="Minus-strand signal samples, with comma-separated replicates. Values are "
@@ -139,7 +139,7 @@ def computeMatrixOutputArgs(args=None):
     output.add_argument(
         "--outFileNameVariation",
         help="Companion gzipped matrix containing per-bin replicate variation. If "
-        "--replicate-variation is enabled and this is omitted, '<outFileName>.variation.gz' "
+        "--replicateVariation is enabled and this is omitted, '<outFileName>.variation.gz' "
         "is used.",
         metavar="FILE",
         type=writableFile,
@@ -309,37 +309,37 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         )
 
     optional.add_argument(
-        "--replicate-summary",
+        "--replicate-summary", "--replicateSummary",
         choices=["mean", "sum"],
         default="mean",
         help="How comma-separated replicates are summarized. The default is mean.",
     )
     optional.add_argument(
-        "--strand-summary",
+        "--strand-summary", "--strandSummary",
         choices=["mean", "sum"],
         default="sum",
         help="How summarized plus and minus signals are combined without sense/antisense. "
         "The default sums strand magnitudes.",
     )
     optional.add_argument(
-        "--absolute-values",
+        "--absolute-values", "--absoluteValues",
         choices=["auto", "always", "never"],
         default="auto",
         help="Interpret signal values as automatically detected magnitudes, force absolute "
         "magnitudes, or preserve signed values.",
     )
     optional.add_argument(
-        "--absolutely-not",
+        "--absolutely-not", "--absolutelyNot",
         action="store_true",
-        help="Alias for --absolute-values never.",
+        help="Alias for --absoluteValues never.",
     )
     optional.add_argument(
-        "--no-negation",
+        "--no-negation", "--noNegation",
         action="store_true",
         help="Do not negate antisense output values.",
     )
     optional.add_argument(
-        "--replicate-variation",
+        "--replicate-variation", "--replicateVariation",
         choices=["none", "sd", "sem"],
         default="none",
         help="Optionally write a companion per-bin sample standard deviation (sd) or "
@@ -472,7 +472,7 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         nargs="+",
     )
     optional.add_argument(
-        "--replicate-labels",
+        "--replicate-labels", "--replicateLabels",
         choices=["first", "last", "seq", "cat", "merge", "smart", "common", "auto"],
         default="auto",
         help="How labels are generated from replicate file names when --samplesLabel is "
@@ -657,7 +657,7 @@ def process_args(args=None):
     signal_sources = sum(bool(value) for value in (args.scoreFileName, args.signal))
     stranded = bool(args.signal_plus or args.signal_minus)
     if signal_sources + stranded == 0:
-        parser.error("one of --scoreFileName, --signal, --signal-plus, or --signal-minus is required")
+        parser.error("one of --scoreFileName, --signal, --signalPlus, or --signalMinus is required")
     if signal_sources > 1 or (signal_sources and stranded):
         parser.error("--scoreFileName/--signal cannot be combined with stranded signal options")
     if args.scoreFileName:
@@ -665,18 +665,18 @@ def process_args(args=None):
     else:
         try:
             args.signal = _expand_signal_groups(args.signal, "--signal")
-            args.signal_plus = _expand_signal_groups(args.signal_plus, "--signal-plus")
-            args.signal_minus = _expand_signal_groups(args.signal_minus, "--signal-minus")
+            args.signal_plus = _expand_signal_groups(args.signal_plus, "--signalPlus")
+            args.signal_minus = _expand_signal_groups(args.signal_minus, "--signalMinus")
         except argparse.ArgumentTypeError as error:
             parser.error(str(error))
     args.signal_plus = args.signal_plus or []
     args.signal_minus = args.signal_minus or []
     if args.absolutely_not:
         if args.absolute_values != "auto":
-            parser.error("--absolutely-not cannot be combined with --absolute-values")
+            parser.error("--absolutelyNot cannot be combined with --absoluteValues")
         args.absolute_values = "never"
     if args.signal_plus and args.signal_minus and len(args.signal_plus) != len(args.signal_minus):
-        parser.error("--signal-plus and --signal-minus must contain the same number of samples")
+        parser.error("--signalPlus and --signalMinus must contain the same number of samples")
     if args.signal_plus and args.signal_minus:
         for index, (plus, minus) in enumerate(zip(args.signal_plus, args.signal_minus), start=1):
             if len(plus) != len(minus):
@@ -689,15 +689,15 @@ def process_args(args=None):
                     f"{len(minus)} minus replicates.{method_note}\n"
                 )
     if (args.sense or args.antisense) and not stranded:
-        parser.error("--sense/--antisense requires --signal-plus and/or --signal-minus")
+        parser.error("--sense/--antisense requires --signalPlus and/or --signalMinus")
     if args.replicate_variation != "none":
         if args.signal and any(len(group) < 2 for group in args.signal):
-            parser.error("--replicate-variation requires at least two replicates per sample")
+            parser.error("--replicateVariation requires at least two replicates per sample")
         if args.sense or args.antisense:
             if args.signal_plus and any(group and len(group) < 2 for group in args.signal_plus):
-                parser.error("--replicate-variation requires at least two plus replicates per sample")
+                parser.error("--replicateVariation requires at least two plus replicates per sample")
             if args.signal_minus and any(group and len(group) < 2 for group in args.signal_minus):
-                parser.error("--replicate-variation requires at least two minus replicates per sample")
+                parser.error("--replicateVariation requires at least two minus replicates per sample")
         elif stranded:
             sample_count = max(len(args.signal_plus), len(args.signal_minus))
             for index in range(sample_count):
@@ -705,13 +705,13 @@ def process_args(args=None):
                 minus = args.signal_minus[index] if args.signal_minus else []
                 if len(plus) + len(minus) < 2:
                     parser.error(
-                        "--replicate-variation requires at least two total plus/minus "
+                        "--replicateVariation requires at least two total plus/minus "
                         f"observations for sample {index + 1}"
                     )
         if not args.outFileNameVariation:
             args.outFileNameVariation = f"{args.outFileName}.variation.gz"
     elif args.outFileNameVariation:
-        parser.error("--outFileNameVariation requires --replicate-variation sd or sem")
+        parser.error("--outFileNameVariation requires --replicateVariation sd or sem")
 
     # Ensure before and after region length is positive
     if args.beforeRegionStartLength < 0:

@@ -8,9 +8,9 @@ from deeptools.config import add_config_arguments, parse_tool_args
 
 def parser():
     result = argparse.ArgumentParser()
-    result.add_argument("--truncate-labels", default="always")
-    result.add_argument("--signal-plus", nargs="+")
-    result.add_argument("--signal-minus", nargs="+")
+    result.add_argument("--truncate-labels", "--truncateLabels", default="always")
+    result.add_argument("--signal-plus", "--signalPlus", nargs="+")
+    result.add_argument("--signal-minus", "--signalMinus", nargs="+")
     result.add_argument("--samplesLabel", nargs="+")
     add_config_arguments(result)
     return result
@@ -23,6 +23,14 @@ def test_yaml_tool_defaults_and_cli_precedence(tmp_path):
     args = parse_tool_args(
         parser(), ["--config", str(config), "--truncate-labels", "smart"], "plotHeatmap")
     assert args.truncate_labels == "smart"
+
+
+@pytest.mark.parametrize("option", ["--fileParameters", "--bulkSupply"])
+def test_camel_case_bulk_control_aliases(option, tmp_path):
+    manifest = tmp_path / "files.json"
+    manifest.write_text(json.dumps({"computeMatrix": {"signalPlus": ["a.bw"]}}))
+    args = parse_tool_args(parser(), [option, str(manifest)], "computeMatrix")
+    assert args.signal_plus == [str(tmp_path / "a.bw")]
 
 
 def test_json_bulk_nested_replicates(tmp_path):
