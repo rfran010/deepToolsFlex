@@ -136,7 +136,7 @@ LIBCLANG_PATH = "$CONDA_PREFIX/lib"
 OPENSSL_NO_VENDOR = "1"
 OPENSSL_DIR = "$CONDA_PREFIX"
 [tool.pixi.tasks]
-build = "maturin develop --release"
+build = "maturin develop --release --skip-install"
 test = "pytest pydeeptools/deeptools/test/"
 docs = "sphinx-build -b html docs docs/_build/html -W --keep-going"
 ruff = "ruff check pydeeptools/ scripts/"
