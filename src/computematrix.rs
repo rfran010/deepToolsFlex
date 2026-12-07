@@ -27,6 +27,7 @@ enum SignalKind {
 struct SignalSample {
     label: String,
     parent_index: usize,
+    group_index: usize,
     unstranded: Vec<String>,
     plus: Vec<String>,
     minus: Vec<String>,
@@ -52,7 +53,8 @@ struct TransformParameters {
 #[pyfunction(signature = (
     mode, regionlis, signallis, signalpluslis, signalminuslis, replicatesummary,
     strandsummary, replicatevariation, sense, antisense, absolutevalues, nonegation,
-    transform, transformpseudocount, transformscope, sampleslabel, upstream, downstream,
+    transform, transformpseudocount, transformscope, sampleslabel, samplegroupindices,
+    upstream, downstream,
     unscaled5prime, unscaled3prime, regionbodylength, binsize, missingdatazero, metagene,
     txnid, exonid, txniddesignator, scale, nanafterend, skipzeros, minthresh, maxthresh,
     blacklist, averagetypebins, sortregions, sortusing, sortusingsamples, referencepoint,
@@ -66,7 +68,7 @@ pub fn r_computematrix(
     signallis: Py<PyList>,      // unstranded samples containing replicate paths
     signalpluslis: Py<PyList>,  // plus-strand samples containing replicate paths
     signalminuslis: Py<PyList>, // minus-strand samples containing replicate paths
-    replicatesummary: &str,     // mean or sum replicate aggregation
+    replicatesummary: &str,     // none, mean, or sum replicate handling
     strandsummary: &str,        // mean or sum plus/minus aggregation
     replicatevariation: &str,   // none, sd, or sem
     sense: bool,
@@ -77,6 +79,7 @@ pub fn r_computematrix(
     transformpseudocount: &str,
     transformscope: &str,
     sampleslabel: Py<PyList>, // python list of sample labels, if empty, use bigwig file names.
+    samplegroupindices: Py<PyList>, // source sample group for each replicate-expanded sample.
     upstream: u32,            // upstream region to consider
     downstream: u32,          // downstream region to consider
     unscaled5prime: u32, // unscaled region 5' of the anchorpoint, only used in scale-regions mode.
@@ -127,11 +130,14 @@ pub fn r_computematrix(
     let mut samples_label: Vec<String> = sampleslabel
         .extract(py)
         .expect("Failed to retrieve samples label.");
+    let sample_group_indices: Vec<usize> = samplegroupindices
+        .extract(py)
+        .expect("Failed to retrieve sample group indices.");
 
     let sort_using_samples: Vec<u32> = sortusingsamples
         .extract(py)
         .expect("Failed to retrieve the samples to sort on.");
-    assert!(["mean", "sum"].contains(&replicatesummary));
+    assert!(["none", "mean", "sum"].contains(&replicatesummary));
     assert!(["mean", "sum"].contains(&strandsummary));
     assert!(["none", "sd", "sem"].contains(&replicatevariation));
     assert!(["auto", "always", "never"].contains(&absolutevalues));
@@ -152,6 +158,11 @@ pub fn r_computematrix(
     assert!(
         base_sample_count > 0,
         "No signal files were provided to computeMatrix"
+    );
+    assert_eq!(
+        sample_group_indices.len(),
+        base_sample_count,
+        "Number of sample group indices does not match number of signal samples."
     );
 
     // Assert that samples_label equals the biological sample count, before sense/antisense expansion.
@@ -290,6 +301,7 @@ pub fn r_computematrix(
             signal_samples.push(SignalSample {
                 label: samples_label[index].clone(),
                 parent_index: index,
+                group_index: sample_group_indices[index],
                 unstranded: group.clone(),
                 plus: Vec::new(),
                 minus: Vec::new(),
@@ -309,6 +321,7 @@ pub fn r_computematrix(
                         base_label.clone()
                     },
                     parent_index: index,
+                    group_index: sample_group_indices[index],
                     unstranded: Vec::new(),
                     plus: plus.clone(),
                     minus: minus.clone(),
@@ -323,6 +336,7 @@ pub fn r_computematrix(
                         base_label.clone()
                     },
                     parent_index: index,
+                    group_index: sample_group_indices[index],
                     unstranded: Vec::new(),
                     plus: plus.clone(),
                     minus: minus.clone(),
@@ -333,6 +347,7 @@ pub fn r_computematrix(
                 signal_samples.push(SignalSample {
                     label: base_label.clone(),
                     parent_index: index,
+                    group_index: sample_group_indices[index],
                     unstranded: Vec::new(),
                     plus,
                     minus,
@@ -391,6 +406,10 @@ pub fn r_computematrix(
         sample_parent_indices: signal_samples
             .iter()
             .map(|sample| sample.parent_index)
+            .collect(),
+        sample_group_indices: signal_samples
+            .iter()
+            .map(|sample| sample.group_index)
             .collect(),
         replicate_summary: replicatesummary.to_string(),
         strand_summary: strandsummary.to_string(),
@@ -622,6 +641,14 @@ fn summarize(values: &[f32], method: &str) -> f32 {
         return f32::NAN;
     }
     match method {
+        "none" => {
+            assert_eq!(
+                finite.len(),
+                1,
+                "replicate summary 'none' requires singleton replicate samples"
+            );
+            finite[0]
+        }
         "mean" => finite.iter().sum::<f32>() / finite.len() as f32,
         "sum" => finite.iter().sum(),
         _ => panic!("Unknown signal summary method: {}", method),
@@ -1352,6 +1379,7 @@ mod signal_tests {
         let values = [1.0, f32::NAN, 3.0];
         assert_eq!(summarize(&values, "mean"), 2.0);
         assert_eq!(summarize(&values, "sum"), 4.0);
+        assert_eq!(summarize(&[f32::NAN, 3.0], "none"), 3.0);
     }
 
     #[test]

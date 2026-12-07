@@ -61,14 +61,12 @@ def sample_kinds(parameters, count):
 
 
 def expand_sample_labels(parameters, labels, count):
-    """Expand biological labels across sense/antisense matrix children."""
+    """Expand source or biological labels across replicate and strand children."""
     labels = list(labels or [])
     parents = list(parameters.get("sample_parent_indices") or [])
     if len(parents) != count:
         return labels
     unique_parents = list(dict.fromkeys(parents))
-    if len(labels) != len(unique_parents):
-        return labels
     kinds = [str(kind).lower() for kind in parameters.get("sample_kinds") or []]
     if len(labels) == count and len(kinds) != count:
         return labels
@@ -76,7 +74,33 @@ def expand_sample_labels(parameters, labels, count):
         raise RangeScalingError(
             "cannot expand biological sample labels because sample_kinds metadata "
             "does not match the displayed sample count")
-    label_by_parent = dict(zip(unique_parents, labels))
+    source_groups = list(parameters.get("sample_group_indices") or [])
+    if len(source_groups) == count:
+        unique_groups = list(dict.fromkeys(source_groups))
+    else:
+        source_groups = []
+        unique_groups = []
+
+    if source_groups and len(labels) == len(unique_groups):
+        label_by_group = dict(zip(unique_groups, labels))
+        parents_by_group = {
+            group: list(dict.fromkeys(
+                parent for parent, child_group in zip(parents, source_groups)
+                if child_group == group))
+            for group in unique_groups
+        }
+        label_by_parent = {}
+        for group, group_parents in parents_by_group.items():
+            for replicate_index, parent in enumerate(group_parents, 1):
+                label = label_by_group[group]
+                if len(group_parents) > 1:
+                    label = f"{label}_rep{replicate_index}"
+                label_by_parent[parent] = label
+    elif len(labels) == len(unique_parents):
+        label_by_parent = dict(zip(unique_parents, labels))
+    else:
+        return labels
+
     expanded = []
     for parent, kind in zip(parents, kinds):
         label = label_by_parent[parent]
@@ -122,7 +146,17 @@ def panel_groups(matrix, parameters, per_group, raw_groups, strand_mode,
                 "not match the matrix sample count.", RuntimeWarning, stacklevel=2)
             parents = []
         unique_parents = list(dict.fromkeys(parents))
-        if parents and len(groups) == len(unique_parents):
+        source_groups = parameters.get("sample_group_indices") or []
+        if source_groups and len(source_groups) != count:
+            warnings.warn(
+                "Ignoring sample_group_indices metadata because its length does "
+                "not match the matrix sample count.", RuntimeWarning, stacklevel=2)
+            source_groups = []
+        unique_source_groups = list(dict.fromkeys(source_groups))
+        if source_groups and len(groups) == len(unique_source_groups):
+            group_by_source = dict(zip(unique_source_groups, groups))
+            result = [group_by_source[group] for group in source_groups]
+        elif parents and len(groups) == len(unique_parents):
             group_by_parent = dict(zip(unique_parents, groups))
             result = [group_by_parent[parent] for parent in parents]
         elif not parents:

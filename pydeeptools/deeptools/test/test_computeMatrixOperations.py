@@ -37,10 +37,12 @@ class TestComputeMatrixOperations:
         params = {
             "sample_kinds": ["sense", "antisense", "sense", "antisense"],
             "sample_parent_indices": [0, 0, 1, 1],
+            "sample_group_indices": [4, 4, 4, 4],
         }
         cmo._subset_sample_metadata(params, 4, [3, 2])
         assert params["sample_kinds"] == ["antisense", "sense"]
         assert params["sample_parent_indices"] == [0, 0]
+        assert params["sample_group_indices"] == [0, 0]
     bed = root + "computeMatrixOperations.bed"
     rbindMatrix1 = root + "somegenes.txt.gz"
     rbindMatrix2 = root + "othergenes.txt.gz"

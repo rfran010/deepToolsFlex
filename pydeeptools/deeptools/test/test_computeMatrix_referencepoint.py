@@ -17,6 +17,7 @@ ADDITIONAL_SIGNAL_METADATA = {
     "absolute_values",
     "antisense_negated",
     "replicate_summary",
+    "sample_group_indices",
     "sample_kinds",
     "sample_parent_indices",
     "strand_summary",
@@ -1212,6 +1213,53 @@ def test_explicit_sample_labels_override_replicate_label_mode(tmp_path):
     assert args.samplesLabel == ["chosen-label"]
 
 
+def test_replicate_summary_none_expands_unstranded_samples_and_labels(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}", BIGWIG_IN3,
+        "--replicateSummary", "none", "--replicateLabels", "seq",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal == [[BIGWIG_IN1], [BIGWIG_IN2], [BIGWIG_IN3]]
+    assert args.sample_group_indices == [0, 0, 1]
+    assert args.samplesLabel == ["Sample1", "Sample2", "Sample3"]
+
+    labelled = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}", BIGWIG_IN3,
+        "--replicateSummary", "none", "--samplesLabel", "RNA", "PRO",
+        "-o", str(tmp_path / "labelled.gz"),
+    ])
+    assert labelled.samplesLabel == ["RNA_rep1", "RNA_rep2", "PRO"]
+
+
+def test_replicate_summary_none_pairs_stranded_replicates_by_position(
+        tmp_path, capsys):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signalPlus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signalMinus", BIGWIG_IN3,
+        "--replicateSummary", "none", "--samplesLabel", "RNA",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_plus == [[BIGWIG_IN1], [BIGWIG_IN2]]
+    assert args.signal_minus == [[BIGWIG_IN3], []]
+    assert args.sample_group_indices == [0, 0]
+    assert args.samplesLabel == ["RNA_rep1", "RNA_rep2"]
+    assert "2 plus replicates and 1 minus replicates" in capsys.readouterr().err
+
+
+def test_replicate_summary_none_rejects_variation(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cm.process_args([
+            "reference-point", "-R", REGIONS_IN1,
+            "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+            "--replicateSummary", "none", "--replicateVariation", "sd",
+            "-o", str(tmp_path / "matrix.gz"),
+        ])
+    assert "each replicate is an independent sample" in capsys.readouterr().err
+
+
 def test_camel_case_signal_processing_aliases(tmp_path):
     args = cm.process_args([
         "reference-point", "-R", REGIONS_IN1,
@@ -1456,6 +1504,48 @@ def test_compute_matrix_replicate_sum():
         np.asarray(legacy_data) * 2,
         equal_nan=True,
     )
+
+
+def test_compute_matrix_replicate_none_matches_space_separated_samples(tmp_path):
+    legacy_file = str(tmp_path / "legacy.gz")
+    signal_file = str(tmp_path / "signal.gz")
+    common = [
+        "reference-point", "--regionsFileName", REGIONS_IN1,
+        "-b", "20", "-a", "20", "--binSize", "10",
+    ]
+    cm.main(common + ["-S", BIGWIG_IN1, BIGWIG_IN2, "-o", legacy_file])
+    cm.main(common + [
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicateSummary", "none", "--replicateLabels", "seq",
+        "-o", signal_file,
+    ])
+
+    _, legacy_data = _parse_mat_gz(legacy_file)
+    header, signal_data = _parse_mat_gz(signal_file)
+    np.testing.assert_allclose(signal_data, legacy_data, equal_nan=True)
+    assert header["sample_labels"] == ["Sample1", "Sample2"]
+    assert header["sample_parent_indices"] == [0, 1]
+    assert header["sample_group_indices"] == [0, 0]
+    assert header["replicate_summary"] == "none"
+
+
+def test_replicate_none_preserves_replicate_and_strand_metadata(tmp_path):
+    output = str(tmp_path / "stranded.gz")
+    cm.main([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signalPlus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signalMinus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicateSummary", "none", "--samplesLabel", "RNA",
+        "--sense", "--antisense", "-b", "20", "-a", "20",
+        "--binSize", "10", "-o", output,
+    ])
+    header, _ = _parse_mat_gz(output)
+    assert header["sample_labels"] == [
+        "RNA_rep1_sense", "RNA_rep1_antisense",
+        "RNA_rep2_sense", "RNA_rep2_antisense",
+    ]
+    assert header["sample_parent_indices"] == [0, 0, 1, 1]
+    assert header["sample_group_indices"] == [0, 0, 0, 0]
 
 
 def test_compute_matrix_sense_and_antisense_are_separate_samples():

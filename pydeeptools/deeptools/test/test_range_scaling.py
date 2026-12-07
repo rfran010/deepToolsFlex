@@ -48,6 +48,21 @@ def test_biological_sample_labels_expand_by_parent_and_kind():
         ["RNA"], 1) == ["RNA_sense"]
 
 
+def test_source_labels_and_scale_groups_expand_across_replicates_and_strands():
+    parameters = {
+        "sample_kinds": ["sense", "antisense", "sense", "antisense"],
+        "sample_parent_indices": [0, 0, 1, 1],
+        "sample_group_indices": [0, 0, 0, 0],
+    }
+    assert range_scaling.expand_sample_labels(parameters, ["RNA"], 4) == [
+        "RNA_rep1_sense", "RNA_rep1_antisense",
+        "RNA_rep2_sense", "RNA_rep2_antisense",
+    ]
+    assert range_scaling.panel_groups(
+        Matrix(), parameters, False, ["RNA"], "together", "none", "heat") == [
+            "RNA", "RNA", "RNA", "RNA"]
+
+
 def test_sample_label_expansion_requires_matching_kind_metadata():
     with pytest.raises(range_scaling.RangeScalingError, match="sample_kinds metadata"):
         range_scaling.expand_sample_labels(

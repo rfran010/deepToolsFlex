@@ -313,9 +313,10 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
 
     optional.add_argument(
         "--replicate-summary", "--replicateSummary",
-        choices=["mean", "sum"],
+        choices=["none", "mean", "sum"],
         default="mean",
-        help="How comma-separated replicates are summarized. The default is mean.",
+        help="How comma-separated replicates are handled. None emits each replicate as "
+        "an independent sample; mean and sum combine them. The default is mean.",
     )
     optional.add_argument(
         "--strand-summary", "--strandSummary",
@@ -626,6 +627,49 @@ def _replicate_sample_groups(signal, signal_plus, signal_minus):
     ]
 
 
+def _expand_replicates_as_samples(signal, signal_plus, signal_minus):
+    """Expand replicate groups into singleton samples and retain source-group indices."""
+    group_indices = []
+    if signal:
+        expanded = []
+        for group_index, group in enumerate(signal):
+            for path in group:
+                expanded.append([path])
+                group_indices.append(group_index)
+        return expanded, [], [], group_indices
+
+    expanded_plus = []
+    expanded_minus = []
+    sample_count = max(len(signal_plus), len(signal_minus))
+    for group_index in range(sample_count):
+        plus = signal_plus[group_index] if signal_plus else []
+        minus = signal_minus[group_index] if signal_minus else []
+        for replicate_index in range(max(len(plus), len(minus))):
+            expanded_plus.append(
+                [plus[replicate_index]] if replicate_index < len(plus) else [])
+            expanded_minus.append(
+                [minus[replicate_index]] if replicate_index < len(minus) else [])
+            group_indices.append(group_index)
+    return [], expanded_plus, expanded_minus, group_indices
+
+
+def _expand_explicit_replicate_labels(labels, group_indices):
+    """Expand one explicit biological label per source group into replicate labels."""
+    group_counts = {
+        group_index: group_indices.count(group_index)
+        for group_index in dict.fromkeys(group_indices)
+    }
+    occurrences = {group_index: 0 for group_index in group_counts}
+    expanded = []
+    for group_index in group_indices:
+        occurrences[group_index] += 1
+        label = labels[group_index]
+        if group_counts[group_index] > 1:
+            label = f"{label}_rep{occurrences[group_index]}"
+        expanded.append(label)
+    return expanded
+
+
 def build_replicate_labels(groups, mode):
     """Build one biological sample label from each group of replicate paths."""
     if mode == "auto":
@@ -682,6 +726,9 @@ def process_args(args=None):
             parser.error(str(error))
     args.signal_plus = args.signal_plus or []
     args.signal_minus = args.signal_minus or []
+    original_sample_count = (
+        len(args.signal) if args.signal
+        else max(len(args.signal_plus), len(args.signal_minus)))
     if args.absolutely_not:
         if args.absolute_values != "auto":
             parser.error("--absolutelyNot cannot be combined with --absoluteValues")
@@ -701,6 +748,10 @@ def process_args(args=None):
                 )
     if (args.sense or args.antisense) and not stranded:
         parser.error("--sense/--antisense requires --signalPlus and/or --signalMinus")
+    if args.replicate_summary == "none" and args.replicate_variation != "none":
+        parser.error(
+            "--replicateVariation cannot be calculated when --replicateSummary is none; "
+            "each replicate is an independent sample")
     if args.replicate_variation != "none":
         if args.signal and any(len(group) < 2 for group in args.signal):
             parser.error("--replicateVariation requires at least two replicates per sample")
@@ -754,13 +805,37 @@ def process_args(args=None):
         sys.exit(
             "\nThe --afterRegionStartLength value must be a multiple of the --binSize value."
         )
-    if not args.samplesLabel:
+    explicit_labels = None
+    if args.samplesLabel:
+        explicit_labels = [i.strip('"').strip("'") for i in args.samplesLabel]
+
+    if args.replicate_summary == "none":
+        (args.signal, args.signal_plus, args.signal_minus,
+         args.sample_group_indices) = _expand_replicates_as_samples(
+            args.signal, args.signal_plus, args.signal_minus)
+        if not args.sample_group_indices:
+            parser.error("--replicateSummary none requires at least one replicate file")
+    else:
+        args.sample_group_indices = list(range(original_sample_count))
+
+    if not explicit_labels:
         replicate_groups = _replicate_sample_groups(
             args.signal, args.signal_plus, args.signal_minus)
         args.samplesLabel = build_replicate_labels(
             replicate_groups, args.replicate_labels)
     else:
-        args.samplesLabel = [i.strip('"').strip("'") for i in args.samplesLabel]
+        expanded_sample_count = len(args.sample_group_indices)
+        if len(explicit_labels) == expanded_sample_count:
+            args.samplesLabel = explicit_labels
+        elif (args.replicate_summary == "none"
+              and len(explicit_labels) == original_sample_count):
+            args.samplesLabel = _expand_explicit_replicate_labels(
+                explicit_labels, args.sample_group_indices)
+        else:
+            parser.error(
+                f"--samplesLabel requires {expanded_sample_count} labels"
+                + (f" or {original_sample_count} source-sample labels"
+                   if args.replicate_summary == "none" else ""))
     if not args.sortUsingSamples:
         args.sortUsingSamples = []
 
@@ -794,6 +869,7 @@ def main(args=None):
         str(args.transform_pseudocount),
         args.transform_scope,
         args.samplesLabel,
+        args.sample_group_indices,
         args.beforeRegionStartLength,
         args.afterRegionStartLength,
         args.unscaled5prime,

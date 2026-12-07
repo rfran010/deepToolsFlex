@@ -415,17 +415,29 @@ def _sample_metadata(parameters, sample_count):
     return kinds, list(range(sample_count))
 
 
-def _set_sample_metadata(parameters, kinds, parents):
+def _sample_group_metadata(parameters, sample_count):
+    groups = parameters.get("sample_group_indices") or []
+    if len(groups) != sample_count:
+        return None
+    return _normalise_parent_indices(groups)
+
+
+def _set_sample_metadata(parameters, kinds, parents, groups=None):
     parameters["sample_kinds"] = list(kinds)
     parameters["sample_parent_indices"] = _normalise_parent_indices(parents)
+    if groups is not None:
+        parameters["sample_group_indices"] = _normalise_parent_indices(groups)
 
 
 def _subset_sample_metadata(parameters, sample_count, selected_indices):
     kinds, parents = _sample_metadata(parameters, sample_count)
+    groups = _sample_group_metadata(parameters, sample_count)
     _set_sample_metadata(
         parameters,
         [kinds[index] for index in selected_indices],
-        [parents[index] for index in selected_indices])
+        [parents[index] for index in selected_indices],
+        ([groups[index] for index in selected_indices]
+         if groups is not None else None))
 
 
 def subsetRegions(hm, bounds):
@@ -583,7 +595,8 @@ def cbindMatrices(hm, args):
     hm.read_matrix_file(args.matrixFile[0])
     first_count = len(hm.parameters['sample_labels'])
     kinds, parents = _sample_metadata(hm.parameters, first_count)
-    _set_sample_metadata(hm.parameters, kinds, parents)
+    groups = _sample_group_metadata(hm.parameters, first_count)
+    _set_sample_metadata(hm.parameters, kinds, parents, groups)
     d = {x: {} for x in hm.parameters["group_labels"]}
     for idx, group in enumerate(hm.parameters["group_labels"]):
         s = hm.parameters["group_boundaries"][idx]
@@ -596,10 +609,21 @@ def cbindMatrices(hm, args):
         hm2.read_matrix_file(args.matrixFile[idx])
         second_count = len(hm2.parameters['sample_labels'])
         kinds2, parents2 = _sample_metadata(hm2.parameters, second_count)
+        groups2 = _sample_group_metadata(hm2.parameters, second_count)
         parent_offset = max(hm.parameters['sample_parent_indices'], default=-1) + 1
         hm.parameters['sample_kinds'].extend(kinds2)
         hm.parameters['sample_parent_indices'].extend(
             [parent + parent_offset for parent in parents2])
+        if groups is not None or groups2 is not None:
+            if groups is None:
+                groups = list(range(first_count))
+                hm.parameters['sample_group_indices'] = groups
+            if groups2 is None:
+                groups2 = list(range(second_count))
+            group_offset = max(
+                hm.parameters['sample_group_indices'], default=-1) + 1
+            hm.parameters['sample_group_indices'].extend(
+                [group + group_offset for group in groups2])
         # Add the sample labels
         hm.parameters['sample_labels'].extend(hm2.parameters['sample_labels'])
         # Add the sample boundaries
