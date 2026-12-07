@@ -5,6 +5,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import pytest
 from matplotlib.testing.compare import compare_images
+from PIL import Image
 
 import deeptools.plotHeatmap
 
@@ -182,5 +183,19 @@ def test_plotHeatmap_colors_invalid():
     try:
         with pytest.raises(SystemExit):
             deeptools.plotHeatmap.main(args)
+    finally:
+        cleanup(plotfile)
+
+
+def test_plotHeatmap_classic_view_matches_v3_layout():
+    """The compatibility view retains the tight deepTools 3.5.6 canvas."""
+    args = (
+        f"--matrixFile {TEST_DATA}/computeMatrix_result1.gz "
+        "--classic-view"
+    ).split()
+    plotfile = run_plotHeatmap(args)
+    try:
+        with Image.open(plotfile) as image:
+            assert image.size == (401, 2165)
     finally:
         cleanup(plotfile)

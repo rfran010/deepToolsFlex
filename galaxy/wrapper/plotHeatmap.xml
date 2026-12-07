@@ -33,6 +33,7 @@
             --interpolationMethod '$interpolationMethod'
 
             #if $advancedOpt.showAdvancedOpt == "yes"
+                $advancedOpt.classic_view
                 #if $advancedOpt.sortRegions:
                     --sortRegions '$advancedOpt.sortRegions'
                 #end if
@@ -113,6 +114,10 @@
             <option value="gaussian">gaussian</option>
         </param>
         <expand macro="advancedOpt_scaffold">
+            <param argument="--classic-view" type="boolean"
+                truevalue="--classic-view" falsevalue="" checked="false"
+                label="Use classic deepTools 3.5.6 rendering"
+                help="Restores v3 label, tick, profile color, legend, and tight-canvas behavior while retaining current matrix compatibility." />
             <expand macro="sortRegions" />
             <expand macro="sortUsing" />
             <expand macro="sortUsingSamples" />

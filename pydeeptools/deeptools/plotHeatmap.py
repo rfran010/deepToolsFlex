@@ -8,6 +8,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import gridspec, ticker
+from matplotlib.font_manager import FontProperties
 
 # own modules
 from deeptools import (
@@ -36,6 +37,11 @@ def parse_arguments(args=None):
         usage='plotHeatmap -m matrix.gz\n'
         'help: plotHeatmap -h / plotHeatmap --help',
         add_help=False)
+    parser.add_argument(
+        '--classic-view',
+        action='store_true',
+        help='Use the deepTools 3.5.6 plotHeatmap rendering style while retaining '
+             'support for current computeMatrix files and options.')
 
     return parser
 
@@ -106,7 +112,7 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
 
     return grids
 
-def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, wspace, hspace, colorbar_position, label_rotation=45.0):
+def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, wspace, hspace, colorbar_position, label_rotation=45.0, classic_view=False):
     """
     A function to add profile plots to the given figure, possibly in a custom grid subplot which mimics a tight layout (if wspace and hspace are not None)
     """
@@ -120,12 +126,15 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
     globalYmax = -np.inf
     for sample_id in range(iterNum):
         if perGroup:
-            title = hm.matrix.group_labels[sample_id].replace('.bw','')
+            title = hm.matrix.group_labels[sample_id]
             tickIdx = sample_id % hm.matrix.get_num_samples()
         else:
-            title = hm.matrix.sample_labels[sample_id].replace('.bw','')
-            title = re.sub(r"\.filtered\..*", "", hm.matrix.sample_labels[sample_id] )
+            title = hm.matrix.sample_labels[sample_id]
             tickIdx = sample_id
+        if not classic_view:
+            title = title.replace('.bw', '')
+            if not perGroup:
+                title = re.sub(r"\.filtered\..*", "", title)
 
         if sample_id > 0 and len(yMin) == 1 and len(yMax) == 1:
             ax_profile = fig.add_subplot(grids[0, sample_id])
@@ -135,19 +144,26 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
             else:
                 ax_profile = fig.add_subplot(grids[0, sample_id])
 
-        wrapped_title = justify_text(title, 15)
-        ax_profile.set_title(wrapped_title, loc="center", multialignment="left", fontsize=8.5)  # Can use "center" or "right" too
+        if classic_view:
+            ax_profile.set_title(title)
+        else:
+            wrapped_title = justify_text(title, 15)
+            ax_profile.set_title(wrapped_title, loc="center", multialignment="left", fontsize=8.5)
 
 
         for group in range(iterNum2):
             if perGroup:
                 sub_matrix = hm.matrix.get_matrix(sample_id, group)
-                line_label = re.sub(r"\.filtered\..*", "", sub_matrix['sample'] )
-                line_label = justify_text(line_label, 15)
+                line_label = sub_matrix['sample']
+                if not classic_view:
+                    line_label = re.sub(r"\.filtered\..*", "", line_label)
+                    line_label = justify_text(line_label, 15)
             else:
                 sub_matrix = hm.matrix.get_matrix(group, sample_id)
-                line_label = sub_matrix['group'].replace('.bed','')
-                line_label = justify_text(line_label, 15)
+                line_label = sub_matrix['group']
+                if not classic_view:
+                    line_label = line_label.replace('.bed', '')
+                    line_label = justify_text(line_label, 15)
 
             plot_single(ax_profile, sub_matrix['matrix'],
                         averageType,
@@ -174,8 +190,8 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
         # such that they don't fall off
         # the heatmap sides
         ticks = ax_profile.xaxis.get_major_ticks()
-        ticks[0].label1.set_horizontalalignment('center')
-        ticks[-1].label1.set_horizontalalignment('center')
+        ticks[0].label1.set_horizontalalignment('left' if classic_view else 'center')
+        ticks[-1].label1.set_horizontalalignment('right' if classic_view else 'center')
 
         globalYmin = min(float(globalYmin), ax_profile.get_ylim()[0])
         globalYmax = max(globalYmax, ax_profile.get_ylim()[1])
@@ -218,7 +234,8 @@ def plotMatrix(hm, outFileName,
                box_around_heatmaps=True,
                label_rotation=45.0,
                dpi=200,
-               interpolation_method='auto'):
+               interpolation_method='auto',
+               classic_view=False):
 
     if colorMapDict is None:
         colorMapDict = {'colorMap': ['binary'], 'missingDataColor': 'black', 'alpha': 1.0}
@@ -365,7 +382,7 @@ def plotMatrix(hm, outFileName,
             n_lines = numgroups
         color_list = [user_colors[i % len(user_colors)] for i in range(n_lines)]
     else:
-        cmap_plot = plt.get_cmap('gnuplot')
+        cmap_plot = plt.get_cmap('jet' if classic_view else 'gnuplot')
         if perGroup:
             color_list = cmap_plot(np.arange(hm.matrix.get_num_samples()) / hm.matrix.get_num_samples())
         else:
@@ -409,22 +426,25 @@ def plotMatrix(hm, outFileName,
         else:
             iterNum = hm.matrix.get_num_samples()
             iterNum2 = numgroups
-        ax_list = addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, None, None, colorbar_position, label_rotation)
+        ax_list = addProfilePlot(
+            hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType,
+            plot_type, yAxisLabel, color_list, yMin, yMax, None, None,
+            colorbar_position, label_rotation, classic_view)
 
-        handles, Labels = ax_list[0].get_legend_handles_labels()
-        # ax_list[-1].legend(loc="center", ncol=1,
-        #                        frameon=False, markerscale=0.5)
-
-    # Create a single legend for all subplots at the bottom
-
-        if legend_location in ['none', 'best']:
-            legend_location = 'upper left'  # Choose a valid default location
-
-        legend_location = legend_location.replace('-', ' ')  # Standardize input
-        ncol_value = int(numsamples / 2) if numsamples > 1 else numsamples
-
-        fig.legend(handles, Labels, loc=legend_location, bbox_to_anchor=(0.1, 0.9),
-           ncol=ncol_value, frameon=False, markerscale=0.5)
+        if classic_view:
+            if legend_location != 'none':
+                ax_list[-1].legend(
+                    loc=legend_location.replace('-', ' '), ncol=1,
+                    prop=FontProperties(), frameon=False, markerscale=0.5)
+        else:
+            handles, labels = ax_list[0].get_legend_handles_labels()
+            if legend_location in ['none', 'best']:
+                legend_location = 'upper left'
+            legend_location = legend_location.replace('-', ' ')
+            ncol_value = int(numsamples / 2) if numsamples > 1 else numsamples
+            fig.legend(
+                handles, labels, loc=legend_location, bbox_to_anchor=(0.1, 0.9),
+                ncol=ncol_value, frameon=False, markerscale=0.5)
 
     first_group = 0  # helper variable to place the title per sample/group
     for sample in range(hm.matrix.get_num_samples()):
@@ -505,7 +525,10 @@ def plotMatrix(hm, outFileName,
                 ax.set_ylim(y_lim)
 
             if perGroup:
-                ax.axes.set_xlabel(justify_text(sub_matrix['group'].replace('.bed',''), 15))
+                group_label = sub_matrix['group']
+                if not classic_view:
+                    group_label = justify_text(group_label.replace('.bed', ''), 15)
+                ax.axes.set_xlabel(group_label)
                 if sample < hm.matrix.get_num_samples() - 1:
                     ax.axes.get_xaxis().set_visible(False)
             else:
@@ -514,18 +537,21 @@ def plotMatrix(hm, outFileName,
 
             ax.axes.set_yticks([])
             if perGroup and group == 0:
-                if numsamples >= 6:
-                    fontSize=6
+                sample_label = sub_matrix['sample']
+                if classic_view:
+                    ax.axes.set_ylabel(sample_label)
                 else:
-                    fontSize = 8
-                ax.axes.set_ylabel(justify_text(sub_matrix['sample'], 15), fontsize=fontSize)
+                    font_size = 6 if numsamples >= 6 else 8
+                    ax.axes.set_ylabel(justify_text(sample_label, 15), fontsize=font_size)
             elif not perGroup and sample == 0:
-                if group >= 6:
-                    print(group)
-                    fontSize=6
+                group_label = sub_matrix['group']
+                if classic_view:
+                    ax.axes.set_ylabel(group_label)
                 else:
-                    fontSize = 8
-                ax.axes.set_ylabel(justify_text(sub_matrix['group'].replace('.bed',''), 15), fontsize=fontSize)
+                    font_size = 6 if group >= 6 else 8
+                    ax.axes.set_ylabel(
+                        justify_text(group_label.replace('.bed', ''), 15),
+                        fontsize=font_size)
 
             # Plot vertical lines at tick marks if desired
             if linesAtTickMarks:
@@ -559,8 +585,8 @@ def plotMatrix(hm, outFileName,
                 # such that they don't fall off
                 # the heatmap sides
                 ticks = ax.xaxis.get_major_ticks()
-                ticks[0].label1.set_horizontalalignment('center')
-                ticks[-1].label1.set_horizontalalignment('center')
+                ticks[0].label1.set_horizontalalignment('left' if classic_view else 'center')
+                ticks[-1].label1.set_horizontalalignment('right' if classic_view else 'center')
 
                 ax.get_xaxis().set_tick_params(
                     which='both',
@@ -607,7 +633,10 @@ def plotMatrix(hm, outFileName,
         #  When no box is plotted the space between heatmaps is reduced
         fig.get_layout_engine().set(wspace=0.05, hspace=0.01, rect=(0.04, 0, 0.96, 0.85))
 
-    plt.savefig(outFileName, dpi=dpi, format=image_format)
+    save_options = {'dpi': dpi, 'format': image_format}
+    if classic_view:
+        save_options.update(bbox_inches='tight', pad_inches=0.1)
+    plt.savefig(outFileName, **save_options)
     plt.close()
 
 
@@ -685,10 +714,12 @@ def main(args=None):
         with open(args.outFileSortedRegions, "w") as fh:
             hm.save_BED(fh)
 
-    if not args.label_rotation:
-        label_rotation=45.0
+    if args.classic_view:
+        label_rotation = args.label_rotation
+    elif not args.label_rotation:
+        label_rotation = 45.0
     else:
-        label_rotation= args.label_rotation
+        label_rotation = args.label_rotation
 
     colormap_dict = {'colorMap': args.colorMap,
                      'colorList': args.colorList,
@@ -718,4 +749,5 @@ def main(args=None):
                box_around_heatmaps=args.boxAroundHeatmaps,
                label_rotation=label_rotation,
                dpi=args.dpi,
-               interpolation_method=args.interpolationMethod)
+               interpolation_method=args.interpolationMethod,
+               classic_view=args.classic_view)
