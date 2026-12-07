@@ -9,17 +9,30 @@
 <![CDATA[
         @multiple_input_bigwigs@
 
+        #import shlex
         #set bed_files=[]
+        #set region_labels=[]
+        #set has_region_labels=False
         #for $counter, $rf, in enumerate($regionsFiles):
             #set identifier = re.sub('[^\s\w\-]', '_', str($rf.regionsFile.element_identifier))
             ln -f -s '${rf.regionsFile}' '${identifier}_${counter}.bed' &&
             #silent $bed_files.append('%s_%s.bed' % ($identifier, $counter))
+            #set region_label = str($rf.regionLabel).strip()
+            #if $region_label
+                #set has_region_labels=True
+            #else
+                #set region_label = '%s_%s' % ($identifier, $counter)
+            #end if
+            #silent $region_labels.append($shlex.quote($region_label))
         #end for
 
         @BINARY@
 
             $mode.mode_select
             --regionsFileName '#echo "' '".join($bed_files)#'
+            #if $has_region_labels
+                --regionsLabel #echo ' '.join($region_labels)#
+            #end if
 
             --scoreFileName #echo ' '.join($files)#
 
@@ -89,6 +102,8 @@
         <repeat name="regionsFiles" title="Select regions" min="1">
             <param name="regionsFile" format="bed,gtf" type="data" label="Regions to plot"
                 help="File, in BED format, containing the regions to plot."/>
+            <param name="regionLabel" type="text" optional="true" label="Region group label"
+                help="Optional label stored in the matrix. Leave blank to use the default file-derived label." />
         </repeat>
 
         <expand macro="multiple_input_bigwigs" MIN="1" LABEL="Score file" TITLE="Score files"/>
@@ -219,6 +234,7 @@
     <tests>
         <test expect_num_outputs="1">
             <param name="regionsFiles_0|regionsFile" value="computeMatrix1.bed" ftype="bed"/>
+            <param name="regionsFiles_0|regionLabel" value="genes" />
             <param name="multibigwig_conditional|orderMatters" value="No" />
             <param name="multibigwig_conditional|bigwigfiles" value="bamCoverage_result4.bw" ftype="bigwig"/>
             <param name="advancedOpt|showAdvancedOpt" value="yes"/>

@@ -466,6 +466,11 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     )
 
     optional.add_argument(
+        "--regionsLabel",
+        nargs="+",
+        help="Save a label for each input region file in the output matrix.",
+    )
+    optional.add_argument(
         "--samplesLabel",
         help="Labels for the samples. This will then be passed to plotHeatmap and plotProfile. The "
         "default is to use the file name of the "
@@ -657,6 +662,9 @@ def process_args(args=None):
         sys.exit(0)
     args = parse_tool_args(parser, args, "computeMatrix")
 
+    if args.regionsLabel and len(args.regionsLabel) != len(args.regionsFileName):
+        parser.error("--regionsLabel requires one label per input region file")
+
     signal_sources = sum(bool(value) for value in (args.scoreFileName, args.signal))
     stranded = bool(args.signal_plus or args.signal_minus)
     if signal_sources + stranded == 0:
@@ -816,4 +824,5 @@ def main(args=None):
         sorted_regions_file,
         getattr(args, 'startLabel', 'TSS'),
         getattr(args, 'endLabel', 'TES'),
+        args.regionsLabel,
     )

@@ -1276,6 +1276,37 @@ def test_file_parameters_with_replicates_labels_and_plot_columns(tmp_path):
     assert args.binSize == 2
 
 
+def test_compute_matrix_stores_manifest_region_labels(tmp_path):
+    output = str(tmp_path / "matrix.gz")
+    labels = ['Down "genes"', "Up \\ genes"]
+    manifest = tmp_path / "regions.tsv"
+    manifest.write_text(
+        f"regionsFileName\tregionsLabel\n{REGIONS_IN1}\t{labels[0]}\n{REGIONS_IN2}\t{labels[1]}\n"
+    )
+    cm.main([
+        "reference-point", "--fileParameters", str(manifest), "--signal", BIGWIG_IN1,
+        "-b", "10", "-a", "10", "--binSize", "10", "-o", output,
+    ])
+    header, data = _parse_mat_gz(output)
+    assert header["group_labels"] == labels
+    start, boundary, end = header["group_boundaries"]
+    assert start == 0 < boundary < end == len(data)
+
+
+def test_compute_matrix_sorts_region_groups_with_duplicate_labels(tmp_path):
+    output = str(tmp_path / "matrix.gz")
+    cm.main([
+        "reference-point", "--regions", REGIONS_IN1, REGIONS_IN2,
+        "--regionsLabel", "Genes", "Genes", "--signal", BIGWIG_IN1,
+        "-b", "10", "-a", "10", "--binSize", "10",
+        "--sortRegions", "descend", "-o", output,
+    ])
+    header, data = _parse_mat_gz(output)
+    assert header["group_labels"] == ["Genes", "Genes"]
+    start, boundary, end = header["group_boundaries"]
+    assert start == 0 < boundary < end == len(data)
+
+
 def test_regions_alias_uses_regions_file_destination(tmp_path):
     args = cm.process_args([
         "reference-point", "--regions", REGIONS_IN1,

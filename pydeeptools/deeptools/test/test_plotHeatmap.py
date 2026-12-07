@@ -3,6 +3,7 @@ import tempfile
 
 import matplotlib
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.testing.compare import compare_images
@@ -445,3 +446,16 @@ def test_smart_label_policy_attaches_representative_to_first_label():
         "RNA,uniqMappers,CPM.bw\nNT_T1_minus"
     )
     assert policy.column(Matrix.sample_labels[1], "sample", 1) == "DOX_T2_plus"
+
+
+def test_smart_region_legend_hides_shared_filename_scaffolding():
+    matrix = heatmapper._matrix(
+        [], np.zeros((2, 1)), [0, 1, 2], [0, 1],
+        ["DEGs_PROseq_Down_padjOnlyAndLog2FC.txt.subsetGenes.bed",
+         "DEGs_PROseq_Up_padjOnlyAndLog2FC.txt.subsetGenes.bed"],
+        ["sample"],
+    )
+    policy = LabelTruncator(matrix, "smart", 4, 4, False)
+    labels = [policy.profile_line(label, index, classic_view=True)
+              for index, label in enumerate(matrix.group_labels)]
+    assert labels == ["Down", "Up"]

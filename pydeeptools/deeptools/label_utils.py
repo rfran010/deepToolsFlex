@@ -103,7 +103,7 @@ class LabelTruncator:
         if representative is None or label_index is None or label_index >= len(unique_labels):
             return self.format(label, role, dimension_cm, True)
         unique = truncate_label(unique_labels[label_index], round(self.characters_per_4cm[role] * dimension_cm / 4.0))
-        return f"{representative}\n{unique}" if label_index == 0 else unique
+        return f"{representative}\n{unique}" if role == 'sample' and label_index == 0 else unique
 
     def column(self, label, role, label_index=None):
         count = self.group_count if self.per_group else self.sample_count

@@ -9,8 +9,8 @@ use crate::matrix::writer::{write_matrix, write_matrix_values, write_sorted_regi
 use itertools::Itertools;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
-use rayon::prelude::*;
 use rayon::ThreadPoolBuilder;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -49,7 +49,16 @@ struct TransformParameters {
     anchor_zero: bool,
 }
 
-#[pyfunction]
+#[pyfunction(signature = (
+    mode, regionlis, signallis, signalpluslis, signalminuslis, replicatesummary,
+    strandsummary, replicatevariation, sense, antisense, absolutevalues, nonegation,
+    transform, transformpseudocount, transformscope, sampleslabel, upstream, downstream,
+    unscaled5prime, unscaled3prime, regionbodylength, binsize, missingdatazero, metagene,
+    txnid, exonid, txniddesignator, scale, nanafterend, skipzeros, minthresh, maxthresh,
+    blacklist, averagetypebins, sortregions, sortusing, sortusingsamples, referencepoint,
+    nproc, verbose, ofile, outfilenamematrix, outfilenamevariation, outfilesortedregions,
+    startlabel, endlabel, regionslabel=None
+))]
 pub fn r_computematrix(
     py: Python,
     mode: &str,                 // reference-point or scale-regions
@@ -98,6 +107,7 @@ pub fn r_computematrix(
     outfilesortedregions: Option<String>, // optional sorted/filtered BED output file
     startlabel: Option<String>, // label for start of region (default "TSS")
     endlabel: Option<String>, // label for end of region (default "TES")
+    regionslabel: Option<Vec<String>>,
 ) -> PyResult<()> {
     // Extract the bed and bigwig files from pyList to Vec.
     let region_files: Vec<String> = regionlis
@@ -236,6 +246,18 @@ pub fn r_computematrix(
             .to_string_lossy()
             .into_owned();
         regionlabels.push(entryname);
+    }
+    if let Some(labels) = regionslabel {
+        if labels.len() != region_files.len()
+            || labels
+                .iter()
+                .any(|label| label.trim().is_empty() || label.chars().any(|ch| ch.is_control()))
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "--regionsLabel requires one nonempty label per region file, without control characters",
+            ));
+        }
+        regionlabels = labels;
     }
     if samples_label.is_empty() {
         for index in 0..base_sample_count {
@@ -403,10 +425,6 @@ pub fn r_computematrix(
     // Parse regions from bed files. Note that we retain the name of the bed file (in case there are more then 1)
     // Additionaly, score and strand are also retained, if it's a 3-column bed file we just fill in '.'
     let mut regions: Vec<Region> = Vec::new();
-    let mut regionsizes: HashMap<String, u32> = HashMap::new();
-    let mut regionslices: Vec<(usize, usize)> = Vec::new();
-    let mut cursor: usize = 0;
-
     // Pre-allocate capacity for regions to avoid multiple reallocations
     let total_regions_estimate = region_files
         .iter()
@@ -437,16 +455,12 @@ pub fn r_computematrix(
 
     // Merge regions and region sizes
     // Track which group (region file) each region belongs to, by index.
-    let mut group_of_region: Vec<usize> = Vec::with_capacity(cursor);
-    for (group_idx, (reg, regsize)) in region_data.into_iter().enumerate() {
+    let mut group_of_region: Vec<usize> = Vec::new();
+    for (group_idx, (reg, _regsize)) in region_data.into_iter().enumerate() {
         let n = reg.len();
         regions.extend(reg);
-        regionsizes.insert(regsize.0.clone(), regsize.1);
-
         if n > 0 {
-            regionslices.push((cursor, cursor + n - 1));
             group_of_region.extend(std::iter::repeat(group_idx).take(n));
-            cursor += n;
         }
     }
 
@@ -471,13 +485,6 @@ pub fn r_computematrix(
                     count, region_files[group_idx]
                 );
             }
-        }
-        regionsizes.values_mut().for_each(|count| *count = 0);
-        for group_idx in &group_of_region {
-            let label = &scale_regions.regionlabels[*group_idx];
-            *regionsizes
-                .get_mut(label)
-                .unwrap_or_else(|| panic!("Missing region group label '{}'", label)) += 1;
         }
     }
 
@@ -989,42 +996,34 @@ fn aggregate_signal_matrices(
     (signal, variation)
 }
 
-fn recompute_regionsizes(
+fn group_counts_and_slices(
     group_of_region: &[usize],
-    scale_regions: &Scalingregions,
-) -> (HashMap<String, u32>, Vec<(usize, usize)>) {
-    let mut filtered_regionsizes: HashMap<String, u32> = HashMap::new();
-    for label in &scale_regions.regionlabels {
-        filtered_regionsizes.insert(label.clone(), 0);
-    }
+    group_count: usize,
+) -> (Vec<u32>, Vec<(usize, usize)>) {
+    let mut counts = vec![0u32; group_count];
     for &group_idx in group_of_region {
-        *filtered_regionsizes
-            .get_mut(&scale_regions.regionlabels[group_idx])
-            .unwrap_or_else(|| {
-                panic!(
-                    "Region group label '{}' not found in filtered_regionsizes map",
-                    scale_regions.regionlabels[group_idx]
-                )
-            }) += 1;
+        *counts
+            .get_mut(group_idx)
+            .unwrap_or_else(|| panic!("Region group index {} is out of range", group_idx)) += 1;
     }
 
-    // Build filtered regionslices in label order, matching the sorting logic expectations.
+    // Regions remain grouped by input file after filtering, so build slices in file order.
     let mut slices: Vec<(usize, usize)> = Vec::new();
     let mut cursor = 0usize;
-    for label in &scale_regions.regionlabels {
-        let count = *filtered_regionsizes.get(label).unwrap_or_else(|| {
-            panic!(
-                "Region label '{}' not found in filtered_regionsizes map",
-                label
-            )
-        }) as usize;
+    for &count in &counts {
+        let count = count as usize;
         if count > 0 {
             slices.push((cursor, cursor + count - 1));
             cursor += count;
         }
     }
+    assert_eq!(
+        cursor,
+        group_of_region.len(),
+        "Region group counts do not cover all retained regions"
+    );
 
-    (filtered_regionsizes, slices)
+    (counts, slices)
 }
 
 fn matrix_dump(
@@ -1070,8 +1069,8 @@ fn matrix_dump(
     let filtered_regions: Vec<Region> = keep_indices.iter().map(|&i| regions[i].clone()).collect();
     let filtered_group_of_region: Vec<usize> =
         keep_indices.iter().map(|&i| group_of_region[i]).collect();
-    let (filtered_regionsizes, filtered_regionslices) =
-        recompute_regionsizes(&filtered_group_of_region, &scale_regions);
+    let (filtered_region_counts, filtered_regionslices) =
+        group_counts_and_slices(&filtered_group_of_region, scale_regions.regionlabels.len());
 
     if sortregions != "keep" {
         if verbose {
@@ -1246,7 +1245,7 @@ fn matrix_dump(
         write_matrix(
             header_matrix(
                 &scale_regions,
-                &filtered_regionsizes,
+                &filtered_region_counts,
                 sortregions,
                 sortusing,
             ),
@@ -1259,7 +1258,7 @@ fn matrix_dump(
             write_matrix(
                 header_matrix(
                     &scale_regions,
-                    &filtered_regionsizes,
+                    &filtered_region_counts,
                     sortregions,
                     sortusing,
                 ),
@@ -1275,7 +1274,7 @@ fn matrix_dump(
                 matrix_file,
                 &sortedmatrix,
                 &scale_regions,
-                &filtered_regionsizes,
+                &filtered_region_counts,
             );
         }
 
@@ -1284,14 +1283,14 @@ fn matrix_dump(
                 bed_file,
                 &sortedregions,
                 &scale_regions,
-                &filtered_regionsizes,
+                &filtered_region_counts,
             );
         }
     } else {
         write_matrix(
             header_matrix(
                 &scale_regions,
-                &filtered_regionsizes,
+                &filtered_region_counts,
                 sortregions,
                 sortusing,
             ),
@@ -1304,7 +1303,7 @@ fn matrix_dump(
             write_matrix(
                 header_matrix(
                     &scale_regions,
-                    &filtered_regionsizes,
+                    &filtered_region_counts,
                     sortregions,
                     sortusing,
                 ),
@@ -1320,7 +1319,7 @@ fn matrix_dump(
                 matrix_file,
                 &filtered_matrix,
                 &scale_regions,
-                &filtered_regionsizes,
+                &filtered_region_counts,
             );
         }
 
@@ -1329,7 +1328,7 @@ fn matrix_dump(
                 bed_file,
                 &filtered_regions,
                 &scale_regions,
-                &filtered_regionsizes,
+                &filtered_region_counts,
             );
         }
     }
@@ -1337,7 +1336,16 @@ fn matrix_dump(
 
 #[cfg(test)]
 mod signal_tests {
-    use super::{summarize, transform_parameters, transform_value, variation};
+    use super::{
+        group_counts_and_slices, summarize, transform_parameters, transform_value, variation,
+    };
+
+    #[test]
+    fn region_group_counts_do_not_depend_on_unique_display_labels() {
+        let (counts, slices) = group_counts_and_slices(&[0, 0, 1, 1, 1], 2);
+        assert_eq!(counts, vec![2, 3]);
+        assert_eq!(slices, vec![(0, 1), (2, 4)]);
+    }
 
     #[test]
     fn replicate_summary_ignores_missing_values() {
