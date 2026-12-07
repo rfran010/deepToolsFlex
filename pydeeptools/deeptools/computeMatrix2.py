@@ -1,9 +1,11 @@
 import argparse
 import glob
 import os
+import re
 import signal
 import sys
 from importlib.metadata import version
+from itertools import zip_longest
 
 from deeptools import parserCommon, signal_transform
 from deeptools.hp import r_computematrix
@@ -466,6 +468,13 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         'contains a space E.g. --samplesLabel label-1 "label 2"  ',
         nargs="+",
     )
+    optional.add_argument(
+        "--replicate-labels",
+        choices=["first", "last", "seq", "cat", "merge", "smart", "common", "auto"],
+        default="auto",
+        help="How labels are generated from replicate file names when --samplesLabel is "
+        "not supplied. Auto uses smart labels; explicit sample labels are always preserved.",
+    )
 
     optional.add_argument(
         "--verbose",
@@ -523,6 +532,116 @@ def _expand_signal_groups(values, option_name):
                 paths.append(os.path.abspath(path))
         groups.append(paths)
     return groups
+
+
+_SMART_LABEL_NOISE = {
+    "bam", "bdg", "bed", "bedgraph", "bedgrapg", "bg", "bigwig", "bw", "cpm", "cram",
+    "fc", "fpkm", "gz", "lfc", "log2fc", "log2foldchange", "normalized",
+    "rpkm", "rpm", "tpm", "uniqmapper", "uniqmappers", "uniquemapper",
+    "uniquemappers",
+}
+
+
+def _replicate_label_tokens(path):
+    """Return normalized structural tokens from a replicate path."""
+    return [
+        token for token in re.split(r"[._-]+", os.path.basename(path)) if token
+    ]
+
+
+def _replicate_stem(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _merge_replicate_tokens(paths):
+    token_lists = [_replicate_label_tokens(path) for path in paths]
+    merged = []
+    for position in zip_longest(*token_lists):
+        distinct = []
+        for token in position:
+            if token is not None and token not in distinct:
+                distinct.append(token)
+        if distinct:
+            merged.append("+".join(distinct))
+    return merged
+
+
+def _common_replicate_tokens(paths):
+    token_lists = [_replicate_label_tokens(path) for path in paths]
+    return [
+        position[0]
+        for position in zip_longest(*token_lists)
+        if position[0] is not None and all(token == position[0] for token in position)
+    ]
+
+
+def _normalize_smart_token(token):
+    alternatives = []
+    for alternative in token.split("+"):
+        if alternative.lower() in _SMART_LABEL_NOISE:
+            continue
+        alternative = re.sub(r"(?i)^rep(?:licate)?(?=.)", "", alternative)
+        if alternative and alternative not in alternatives:
+            alternatives.append(alternative)
+    return "+".join(alternatives)
+
+
+def _smart_replicate_labels(groups):
+    token_groups = [
+        [normalized for token in _merge_replicate_tokens(group)
+         if (normalized := _normalize_smart_token(token))]
+        for group in groups
+    ]
+    if len(token_groups) > 1 and any(len(group) > 1 for group in groups):
+        while all(tokens and tokens[0].lower() == token_groups[0][0].lower()
+                  for tokens in token_groups):
+            for tokens in token_groups:
+                tokens.pop(0)
+        while all(tokens and tokens[-1].lower() == token_groups[0][-1].lower()
+                  for tokens in token_groups):
+            for tokens in token_groups:
+                tokens.pop()
+    return ["_".join(tokens) or f"Sample{index}" for index, tokens in enumerate(token_groups, 1)]
+
+
+def _replicate_sample_groups(signal, signal_plus, signal_minus):
+    if signal:
+        return signal
+    sample_count = max(len(signal_plus), len(signal_minus))
+    return [
+        (signal_plus[index] if signal_plus else [])
+        + (signal_minus[index] if signal_minus else [])
+        for index in range(sample_count)
+    ]
+
+
+def build_replicate_labels(groups, mode):
+    """Build one biological sample label from each group of replicate paths."""
+    if mode == "auto":
+        mode = "smart"
+    if mode == "seq":
+        return [f"Sample{index}" for index in range(1, len(groups) + 1)]
+    if mode == "smart":
+        return _smart_replicate_labels(groups)
+
+    labels = []
+    for index, group in enumerate(groups, 1):
+        if not group:
+            labels.append(f"Sample{index}")
+        elif mode == "first":
+            labels.append(_replicate_stem(group[0]))
+        elif mode == "last":
+            labels.append(_replicate_stem(group[-1]))
+        elif mode == "cat":
+            labels.append("+".join(_replicate_stem(path) for path in group))
+        elif mode == "merge":
+            labels.append("_".join(_merge_replicate_tokens(group)))
+        elif mode == "common":
+            common = "_".join(_common_replicate_tokens(group))
+            labels.append(common or f"Sample{index}")
+        else:
+            raise ValueError(f"Unknown replicate label mode: {mode}")
+    return labels
 
 
 def process_args(args=None):
@@ -622,7 +741,10 @@ def process_args(args=None):
             "\nThe --afterRegionStartLength value must be a multiple of the --binSize value."
         )
     if not args.samplesLabel:
-        args.samplesLabel = []
+        replicate_groups = _replicate_sample_groups(
+            args.signal, args.signal_plus, args.signal_minus)
+        args.samplesLabel = build_replicate_labels(
+            replicate_groups, args.replicate_labels)
     else:
         args.samplesLabel = [i.strip('"').strip("'") for i in args.samplesLabel]
     if not args.sortUsingSamples:

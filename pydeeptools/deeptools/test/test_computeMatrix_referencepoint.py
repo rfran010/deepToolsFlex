@@ -1163,6 +1163,62 @@ def test_signal_placeholder_within_replicates_is_rejected():
         )
 
 
+def test_replicate_label_modes():
+    groups = [
+        [
+            "/tracks/RNA_NT_0H_RepT1.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_NT_0H_RepT3.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_NT_0H_RepT1.uniqMappers.plus.CPM.bw",
+            "/tracks/RNA_NT_0H_RepT3.uniqMappers.plus.CPM.bw",
+        ],
+        [
+            "/tracks/RNA_DOX_48H_RepT1.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_DOX_48H_RepT3.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_DOX_48H_RepT1.uniqMappers.plus.CPM.bw",
+            "/tracks/RNA_DOX_48H_RepT3.uniqMappers.plus.CPM.bw",
+        ],
+    ]
+    assert cm.build_replicate_labels(groups, "first")[0] == (
+        "RNA_NT_0H_RepT1.uniqMappers.minus.CPM"
+    )
+    assert cm.build_replicate_labels(groups, "last")[0] == (
+        "RNA_NT_0H_RepT3.uniqMappers.plus.CPM"
+    )
+    assert cm.build_replicate_labels(groups, "seq") == ["Sample1", "Sample2"]
+    assert cm.build_replicate_labels(groups, "common") == [
+        "RNA_NT_0H_uniqMappers_CPM_bw",
+        "RNA_DOX_48H_uniqMappers_CPM_bw",
+    ]
+    assert cm.build_replicate_labels(groups, "merge")[0] == (
+        "RNA_NT_0H_RepT1+RepT3_uniqMappers_minus+plus_CPM_bw"
+    )
+    assert cm.build_replicate_labels(groups, "smart") == ["NT_0H", "DOX_48H"]
+    assert cm.build_replicate_labels(groups, "auto") == ["NT_0H", "DOX_48H"]
+    concatenated = cm.build_replicate_labels(groups, "cat")[0]
+    assert "RNA_NT_0H_RepT1.uniqMappers.minus.CPM" in concatenated
+    assert "+RNA_NT_0H_RepT3.uniqMappers.minus.CPM" in concatenated
+
+
+def test_explicit_sample_labels_override_replicate_label_mode(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicate-labels", "seq",
+        "--samplesLabel", "chosen-label",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.samplesLabel == ["chosen-label"]
+
+
+def test_auto_replicate_labels_are_generated_before_rust(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.samplesLabel == ["input_computeMatrix_bw1+bw2"]
+
+
 def test_unequal_strand_replicates_warn_but_are_allowed(capsys, tmp_path):
     args = cm.process_args([
         "reference-point", "-R", REGIONS_IN1,
