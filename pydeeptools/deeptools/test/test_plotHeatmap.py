@@ -4,6 +4,7 @@ import tempfile
 import matplotlib
 import matplotlib.pyplot as plt
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.testing.compare import compare_images
 from PIL import Image
 
@@ -187,6 +188,43 @@ def test_global_multisample_scale_uses_one_side_colorbar(monkeypatch):
     ])
     try:
         assert calls == ["vertical"]
+    finally:
+        cleanup(plotfile)
+
+
+def test_classic_horizontal_colorbars_leave_room_for_axis_labels(monkeypatch):
+    pairs = []
+    original = matplotlib.figure.Figure.colorbar
+
+    def capture_colorbar(fig, mappable, **kwargs):
+        colorbar = original(fig, mappable, **kwargs)
+        pairs.append((mappable.axes, colorbar))
+        return colorbar
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "colorbar", capture_colorbar)
+    plotfile = run_plotHeatmap([
+        "--matrixFile", f"{TEST_DATA}/computeMatrixOperations.mat.gz",
+        "--classicView", "--colorMap", "viridis", "plasma",
+    ])
+    try:
+        assert len(pairs) > 1
+        fig = pairs[0][0].figure
+        canvas = FigureCanvasAgg(fig)
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        axes_by_cell = {
+            (ax.get_subplotspec().rowspan.start, ax.get_subplotspec().colspan.start): ax
+            for ax in fig.axes
+        }
+        for heatmap, colorbar in pairs:
+            assert colorbar.orientation == "horizontal"
+            column = heatmap.get_subplotspec().colspan.start
+            profile = axes_by_cell[0, column]
+            top_heatmap = axes_by_cell[2, column]
+            profile_gap = profile.xaxis.get_tightbbox(renderer).y0 - top_heatmap.bbox.y1
+            colorbar_gap = heatmap.xaxis.get_tightbbox(renderer).y0 - colorbar.ax.bbox.y1
+            assert colorbar_gap > 0
+            assert colorbar_gap == pytest.approx(profile_gap, abs=1)
     finally:
         cleanup(plotfile)
 

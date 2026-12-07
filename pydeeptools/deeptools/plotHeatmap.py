@@ -189,7 +189,8 @@ def process_args(args=None):
     return args
 
 
-def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGroup, colorbar_position, fig):
+def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGroup, colorbar_position, fig,
+                   classic_view=False):
     """
     prepare the plot layout
     as a grid having as many rows
@@ -197,6 +198,7 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
     and as many rows as groups (or clusters) (+1 for profile plot)
     """
     heatmapwidth, heatmapheight = heatmapsize
+    summary_spacer = heatmapwidth / 8
 
     numcols = hm_matrix.get_num_samples()
     numrows = hm_matrix.get_num_groups()
@@ -224,7 +226,10 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
     if showColorbar:
         if colorbar_position == 'below':
             numrows += 2  # a spacer needs to be added to avoid overlaps
-            height_ratio += [4 / 2.54]  # spacer
+            # Match the metaplot's whitespace. Constrained layout also reserves
+            # room for the heatmap's x-axis title and tick labels.
+            colorbar_spacer = min(summary_spacer, 2 / 2.54) if classic_view else 4 / 2.54
+            height_ratio += [colorbar_spacer]
             height_ratio += [1 / 2.54]
         else:
             numcols += 1
@@ -235,8 +240,7 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
         # make height of summary plot
         # proportional to the width of heatmap
         sumplot_height = heatmapwidth
-        spacer_height = heatmapwidth / 8
-        height_ratio = np.concatenate([[sumplot_height, spacer_height], height_ratio])
+        height_ratio = np.concatenate([[sumplot_height, summary_spacer], height_ratio])
 
     grids = gridspec.GridSpec(numrows, numcols, height_ratios=height_ratio, width_ratios=width_ratio, figure=fig)
 
@@ -469,7 +473,8 @@ def plotMatrix(hm, outFileName,
         showColorbar,
         perGroup,
         colorbar_position,
-        fig
+        fig,
+        classic_view=classic_view,
     )
 
     # colors for the profile lines in the summary plot above the heatmap
