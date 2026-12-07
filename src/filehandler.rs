@@ -153,9 +153,16 @@ pub fn is_bed_or_gtf(fp: &str) -> String {
         let line = line.unwrap_or_else(|e| panic!("Failed to read a line from '{}': {}", fp, e));
         if !line.starts_with('#') {
             let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() == 9 {
+            let looks_like_bed = fields.len() >= 3
+                && fields[1].parse::<u32>().is_ok()
+                && fields[2].parse::<u32>().is_ok();
+            let looks_like_gtf = fields.len() == 9
+                && fields[3].parse::<u32>().is_ok()
+                && fields[4].parse::<u32>().is_ok()
+                && matches!(fields[6], "+" | "-" | ".");
+            if looks_like_gtf && !looks_like_bed {
                 return "gtf".to_string();
-            } else {
+            } else if looks_like_bed {
                 return "bed".to_string();
             }
         }
@@ -397,255 +404,215 @@ pub fn read_bedfile(
 
     let mut regions: Vec<Region> = Vec::new();
     let mut names: HashMap<String, u32> = HashMap::new();
-    let mut nonbed12: bool = false;
     let mut entries: u32 = 0;
+    let mut record_number: u32 = 0;
 
     let bedfile = open_bed_or_gtf_reader(bed_file);
 
     for line in bedfile.lines() {
         let line =
             line.unwrap_or_else(|e| panic!("Failed to read a line from '{}': {}", bed_file, e));
+        if line.trim().is_empty()
+            || line.starts_with('#')
+            || line.starts_with("track ")
+            || line.starts_with("browser ")
+        {
+            continue;
+        }
         let fields: Vec<&str> = line.split('\t').collect();
-        // Depending on bedfile, we have either BED3, BED6 or BED12
-        // Note that this approach could allow somebody to have a 'mixed' bedfile, why not.
-        match fields.len() {
-            3 => {
-                if !nonbed12 {
-                    nonbed12 = true;
-                }
-                let chrom = fields[0];
-                let mut entryname = format!("{}:{}-{}", fields[0], fields[1], fields[2]);
-                // Only check for valid chroms, if chroms vec is not empty.
+        if fields.len() < 3 {
+            panic!(
+                "Invalid BED line '{}': expected at least chromosome, start, and end columns.",
+                line
+            );
+        }
+        record_number += 1;
+        let chrom = fields[0];
+        let mut entryname = fields
+            .get(3)
+            .filter(|value| !value.is_empty() && **value != "." && !matches!(**value, "+" | "-"))
+            .map(|value| (*value).to_string())
+            .unwrap_or_else(|| format!("Reg{}", record_number));
+        let strand_index = (3..fields.len().min(6))
+            .find(|index| matches!(fields[*index], "+" | "-"));
+        let strand = strand_index
+            .map(|index| fields[index].to_string())
+            .unwrap_or_else(|| ".".to_string());
+        let score = fields
+            .get(4)
+            .filter(|value| {
+                strand_index != Some(4)
+                    && (strand_index == Some(5)
+                        || strand_index.is_none()
+                            && (**value == "." || value.parse::<f64>().is_ok()))
+            })
+            .map(|value| (*value).to_string())
+            .unwrap_or_else(|| ".".to_string());
+        let chromlen = match chroms.get(chrom) {
+            Some(len) => *len,
+            None => {
+                println!(
+                    "Warning, region {} not found in at least one of the bigwig/bam files. Skipping {}.",
+                    chrom, entryname
+                );
+                continue;
+            }
+        };
+        let feat_start: u32 = fields[1].parse().unwrap_or_else(|e| {
+            panic!("Failed to parse start position in BED line '{}': {}", line, e)
+        });
+        let feat_end: u32 = fields[2].parse().unwrap_or_else(|e| {
+            panic!("Failed to parse end position in BED line '{}': {}", line, e)
+        });
+        if feat_start >= feat_end {
+            println!(
+                "Warning, region {} has a start position ({}) that is not strictly less than its end position ({}). BED start/end must be 5' -> 3' (start < end); strand belongs in a separate column. Skipping.",
+                entryname, feat_start, feat_end
+            );
+            continue;
+        }
+        if feat_start >= chromlen {
+            println!(
+                "Warning, region {} lies entirely beyond the end of {} ({}bp). Skipping.",
+                entryname, chrom, chromlen
+            );
+            continue;
+        }
+        if names.contains_key(&entryname) {
+            let count = names
+                .get_mut(&entryname)
+                .expect("Entry name vanished from names map between check and get");
+            *count += 1;
+            entryname = format!("{}_r{}", entryname, count);
+        } else {
+            names.insert(entryname.clone(), 0);
+        }
 
-                let chromlen = match chroms.get(chrom) {
-                    Some(len) => *len,
-                    None => {
-                        println!(
-                            "Warning, region {} not found in at least one of the bigwig/bam files. Skipping {}.",
-                            chrom, entryname
-                        );
-                        continue;
-                    }
-                };
-                let start: u32 = fields[1].parse().unwrap_or_else(|e| {
-                    panic!(
-                        "Failed to parse start position in BED line '{}': {}",
-                        line, e
-                    )
-                });
-                let mut end: u32 = fields[2].parse().unwrap_or_else(|e| {
-                    panic!("Failed to parse end position in BED line '{}': {}", line, e)
-                });
-                if start >= chromlen {
-                    println!(
-                        "Warning, region {} lies entirely beyond the end of {} ({}bp). Skipping.",
-                        entryname, chrom, chromlen
-                    );
-                    continue;
-                }
-                end = end.min(chromlen);
-                if start >= end {
-                    println!(
-                        "Warning, region {} has a start position ({}) that is not strictly less than its end position ({}). BED start/end must be 5' -> 3' (start < end); strand belongs in a separate column (use BED6/BED12/GTF to encode strand). Skipping.",
-                        entryname, start, end
-                    );
-                    continue;
-                }
-                if names.contains_key(&entryname) {
-                    let count = names
-                        .get_mut(&entryname)
-                        .expect("Entry name vanished from names map between check and get");
-                    *count += 1;
-                    entryname = format!("{}_r{}", entryname, count);
-                } else {
-                    names.insert(entryname.clone(), 0);
-                }
-                regions.push(Region {
-                    chrom: fields[0].to_string(), //chrom
-                    start: Revalue::U(start),     //start
-                    end: Revalue::U(end),         //end
-                    score: ".".to_string(),       //score
-                    strand: ".".to_string(),      //score
-                    name: entryname,              //region name
-                    regionlength: end - start,    // regionlength
-                });
-                entries += 1;
+        if metagene {
+            if fields.len() != 12 {
+                panic!(
+                    "BED12 exon/metagene functionality requires exactly 12 columns; found {} in line '{}'.",
+                    fields.len(), line
+                );
             }
-            6 => {
-                if !nonbed12 {
-                    nonbed12 = true;
-                }
-                let chrom = fields[0];
-                let mut entryname = fields[3].to_string();
-                let chromlen = match chroms.get(chrom) {
-                    Some(len) => *len,
-                    None => {
-                        println!(
-                            "Warning, region {} not found in at least one of the bigwig/bam files. Skipping {}.",
-                            chrom, entryname
-                        );
-                        continue;
-                    }
-                };
-                let start: u32 = fields[1].parse().unwrap_or_else(|e| {
-                    panic!(
-                        "Failed to parse start position in BED line '{}': {}",
-                        line, e
-                    )
-                });
-                let mut end: u32 = fields[2].parse().unwrap_or_else(|e| {
-                    panic!("Failed to parse end position in BED line '{}': {}", line, e)
-                });
-                if start >= chromlen {
-                    println!(
-                        "Warning, region {} lies entirely beyond the end of {} ({}bp). Skipping.",
-                        entryname, chrom, chromlen
-                    );
-                    continue;
-                }
-                end = end.min(chromlen);
-                if start >= end {
-                    println!(
-                        "Warning, region {} has a start position ({}) that is not strictly less than its end position ({}). BED start/end must be 5' -> 3' (start < end); strand belongs in a separate column (use BED6/BED12/GTF to encode strand). Skipping.",
-                        entryname, start, end
-                    );
-                    continue;
-                }
-                if names.contains_key(&entryname) {
-                    let count = names
-                        .get_mut(&entryname)
-                        .expect("Entry name vanished from names map between check and get");
-                    *count += 1;
-                    entryname = format!("{}_r{}", entryname, count);
-                } else {
-                    names.insert(entryname.clone(), 0);
-                }
-                regions.push(Region {
-                    chrom: fields[0].to_string(),  //chrom
-                    start: Revalue::U(start),      //start
-                    end: Revalue::U(end),          //end
-                    score: fields[4].to_string(),  //score
-                    strand: fields[5].to_string(), //strand
-                    name: entryname,               //region name
-                    regionlength: end - start,     // regionlength
-                });
-                entries += 1;
+            if !matches!(fields[5], "+" | "-" | ".") {
+                panic!("Invalid BED12 strand '{}' in line '{}'.", fields[5], line);
             }
-            12 => {
-                let chrom = fields[0];
-                let mut entryname = fields[3].to_string();
-                let chromlen = match chroms.get(chrom) {
-                    Some(len) => *len,
-                    None => {
-                        println!(
-                            "Warning, region {} not found in at least one of the bigwig/bam files. Skipping {}.",
-                            chrom, entryname
-                        );
-                        continue;
-                    }
-                };
-                let feat_start: u32 = fields[1].parse().unwrap_or_else(|e| {
-                    panic!(
-                        "Failed to parse start position in BED12 line '{}': {}",
-                        line, e
-                    )
-                });
-                if feat_start >= chromlen {
-                    println!(
-                        "Warning, region {} lies entirely beyond the end of {} ({}bp). Skipping.",
-                        entryname, chrom, chromlen
-                    );
-                    continue;
-                }
-                if names.contains_key(&entryname) {
-                    let count = names
-                        .get_mut(&entryname)
-                        .expect("Entry name vanished from names map between check and get");
-                    *count += 1;
-                    entryname = format!("{}_r{}", entryname, count);
-                } else {
-                    names.insert(entryname.clone(), 0);
-                }
-                if metagene {
-                    let start: u32 = feat_start;
-                    let blocksizes: Vec<u32> = fields[10]
-                        .split(',')
-                        .filter(|x| !x.is_empty())
-                        .map(|x| {
-                            x.parse().unwrap_or_else(|e| {
-                                panic!("Failed to parse blockSizes in BED12 line '{}': {}", line, e)
-                            })
-                        })
-                        .collect();
-                    let blockstarts: Vec<u32> = fields[11]
-                        .split(',')
-                        .filter(|x| !x.is_empty())
-                        .map(|x| {
-                            x.parse::<u32>().unwrap_or_else(|e| {
-                                panic!(
-                                    "Failed to parse blockStarts in BED12 line '{}': {}",
-                                    line, e
-                                )
-                            }) + start
-                        })
-                        .collect();
-
-                    let (starts, ends): (Vec<u32>, Vec<u32>) = blocksizes
-                        .into_iter()
-                        .zip(blockstarts.into_iter())
-                        .map(|(s, start)| (start, start + s))
-                        .into_iter()
-                        .unzip();
-                    // Clip exons to the chromosome length: drop any exon that starts
-                    // beyond it, and truncate one that only partially overflows.
-                    let (starts, ends): (Vec<u32>, Vec<u32>) = starts
-                        .into_iter()
-                        .zip(ends.into_iter())
-                        .filter(|&(s, _)| s < chromlen)
-                        .map(|(s, e)| (s, e.min(chromlen)))
-                        .unzip();
-                    let length: u32 = starts.iter().zip(ends.iter()).map(|(s, e)| e - s).sum();
-                    regions.push(Region {
-                        chrom: fields[0].to_string(),  //chrom
-                        start: Revalue::V(starts),     //start
-                        end: Revalue::V(ends),         //end
-                        score: fields[4].to_string(),  //score
-                        strand: fields[5].to_string(), //strand
-                        name: entryname,               //region name
-                        regionlength: length,          // regionlength
-                    });
-                    entries += 1;
-                } else {
-                    let start = feat_start;
-                    let end: u32 = fields[2]
-                        .parse::<u32>()
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "Failed to parse end position in BED12 line '{}': {}",
-                                line, e
-                            )
-                        })
-                        .min(chromlen);
-                    if start >= end {
-                        println!(
-                            "Warning, region {} has a start position ({}) that is not strictly less than its end position ({}). BED start/end must be 5' -> 3' (start < end); strand belongs in a separate column. Skipping.",
-                            entryname, start, end
-                        );
-                        continue;
-                    }
-                    regions.push(Region {
-                        chrom: fields[0].to_string(),  //chrom
-                        start: Revalue::U(start),      //start
-                        end: Revalue::U(end),          //end
-                        score: fields[4].to_string(),  //score
-                        strand: fields[5].to_string(), //strand
-                        name: entryname,               //region name
-                        regionlength: end - start,     // regionlength
-                    });
-                    entries += 1;
+            let bed_score: u16 = fields[4].parse().unwrap_or_else(|e| {
+                panic!("Failed to parse score in BED12 line '{}': {}", line, e)
+            });
+            if bed_score > 1000 {
+                panic!("BED12 score must be between 0 and 1000 in line '{}'.", line);
+            }
+            let thick_start: u32 = fields[6].parse().unwrap_or_else(|e| {
+                panic!("Failed to parse thickStart in BED12 line '{}': {}", line, e)
+            });
+            let thick_end: u32 = fields[7].parse().unwrap_or_else(|e| {
+                panic!("Failed to parse thickEnd in BED12 line '{}': {}", line, e)
+            });
+            if thick_start < feat_start || thick_end > feat_end || thick_start > thick_end {
+                panic!(
+                    "BED12 thickStart/thickEnd must lie within chromStart/chromEnd in line '{}'.",
+                    line
+                );
+            }
+            let item_rgb = fields[8];
+            if item_rgb != "0" {
+                let rgb: Vec<&str> = item_rgb.split(',').collect();
+                if rgb.len() != 3 || rgb.iter().any(|value| value.parse::<u8>().is_err()) {
+                    panic!("Invalid BED12 itemRgb '{}' in line '{}'.", item_rgb, line);
                 }
             }
-            _ => panic!("Invalid BED format. BED file doesn't have 3, 6 or 12 fields."),
+            let block_count: usize = fields[9].parse().unwrap_or_else(|e| {
+                panic!("Failed to parse blockCount in BED12 line '{}': {}", line, e)
+            });
+            let blocksizes: Vec<u32> = fields[10]
+                .split(',')
+                .filter(|x| !x.is_empty())
+                .map(|x| {
+                    x.parse().unwrap_or_else(|e| {
+                        panic!("Failed to parse blockSizes in BED12 line '{}': {}", line, e)
+                    })
+                })
+                .collect();
+            let blockstarts: Vec<u32> = fields[11]
+                .split(',')
+                .filter(|x| !x.is_empty())
+                .map(|x| {
+                    x.parse::<u32>().unwrap_or_else(|e| {
+                        panic!("Failed to parse blockStarts in BED12 line '{}': {}", line, e)
+                    }) + feat_start
+                })
+                .collect();
+            if block_count == 0
+                || blocksizes.len() != block_count
+                || blockstarts.len() != block_count
+            {
+                panic!(
+                    "BED12 blockCount ({}) does not match blockSizes ({}) and blockStarts ({}) in line '{}'.",
+                    block_count, blocksizes.len(), blockstarts.len(), line
+                );
+            }
+            if blocksizes.iter().any(|size| *size == 0) {
+                panic!("BED12 blockSizes must be positive in line '{}'.", line);
+            }
+            if blockstarts
+                .iter()
+                .zip(blocksizes.iter())
+                .any(|(start, size)| *start < feat_start || *start + *size > feat_end)
+            {
+                panic!("BED12 blocks extend outside chromStart/chromEnd in line '{}'.", line);
+            }
+            if blockstarts
+                .windows(2)
+                .zip(blocksizes.iter())
+                .any(|(starts, size)| starts[0] + *size > starts[1])
+            {
+                panic!("BED12 blocks overlap or are out of order in line '{}'.", line);
+            }
+            let (starts, ends): (Vec<u32>, Vec<u32>) = blocksizes
+                .into_iter()
+                .zip(blockstarts.into_iter())
+                .map(|(size, start)| (start, start + size))
+                .unzip();
+            // Clip exons to the chromosome length: drop any exon that starts
+            // beyond it, and truncate one that only partially overflows.
+            let (starts, ends): (Vec<u32>, Vec<u32>) = starts
+                .into_iter()
+                .zip(ends.into_iter())
+                .filter(|&(start, _)| start < chromlen)
+                .map(|(start, end)| (start, end.min(chromlen)))
+                .unzip();
+            let length: u32 = starts.iter().zip(ends.iter()).map(|(s, e)| e - s).sum();
+            regions.push(Region {
+                chrom: fields[0].to_string(),
+                start: Revalue::V(starts),
+                end: Revalue::V(ends),
+                score: fields[4].to_string(),
+                strand: fields[5].to_string(),
+                name: entryname,
+                regionlength: length,
+            });
+            entries += 1;
+        } else {
+            let end = feat_end.min(chromlen);
+            if feat_start >= end {
+                println!(
+                    "Warning, region {} has a start position ({}) that is not strictly less than its end position ({}). BED start/end must be 5' -> 3' (start < end); strand belongs in a separate column. Skipping.",
+                    entryname, feat_start, end
+                );
+                continue;
+            }
+            regions.push(Region {
+                chrom: chrom.to_string(),
+                start: Revalue::U(feat_start),
+                end: Revalue::U(end),
+                score,
+                strand,
+                name: entryname,
+                regionlength: end - feat_start,
+            });
+            entries += 1;
         }
     }
 
@@ -660,11 +627,6 @@ pub fn read_bedfile(
         .to_string_lossy()
         .into_owned();
 
-    if metagene && nonbed12 {
-        println!(
-            "Warning: Metagene analysis is requested, but not all bedfiles and/or bedfile entries are in BED12 format. Proceed at your own risk."
-        );
-    }
     return (regions, (filename, entries));
 }
 

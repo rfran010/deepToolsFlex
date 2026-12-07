@@ -176,8 +176,9 @@ def gtf_options(suppress=False):
         regions, perform the computation on the merged exons, \
         rather than using the genomic interval defined by the \
         5-prime and 3-prime most transcript bound (i.e., columns \
-        2 and 3 of a BED file). If a BED3 or BED6 file is used \
-        as input, then columns 2 and 3 are used as an exon. (Default: %(default)s)'
+        2 and 3 of a BED file). BED input must contain exactly 12 \
+        columns with valid blockCount, blockSizes, and blockStarts \
+        values when this option is used. (Default: %(default)s)'
 
     group.add_argument('--metagene',
                        help=help,
@@ -205,8 +206,8 @@ def gtf_options(suppress=False):
 
     if suppress is False:
         help = 'Each region has an ID (e.g., ACTB) assigned to it, \
-        which for BED files is either column 4 (if it exists) \
-        or the interval bounds. For GTF files this is instead \
+        which for BED files is column 4 when it contains a name, \
+        or an automatically generated RegN name otherwise. For GTF files this is instead \
         stored in the last column as a key:value pair (e.g., as \
         \'transcript_id "ACTB"\', for a key of transcript_id \
         and a value of ACTB). In some cases it can be \

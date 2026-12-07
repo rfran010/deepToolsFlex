@@ -1,5 +1,5 @@
 use crate::covcalc::Revalue;
-use crate::filehandler::read_bedfile;
+use crate::filehandler::{is_bed_or_gtf, read_bedfile};
 use std::collections::HashMap;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -57,4 +57,63 @@ fn test_read_bedfile_skips_start_eq_end() {
 
     assert_eq!(entries, 1);
     assert_eq!(regions.len(), 1);
+}
+
+#[test]
+fn test_read_bedfile_accepts_and_normalizes_arbitrary_columns() {
+    let bed = write_bed(
+        "chr1\t10\t20\tnamed\n\
+         chr1\t20\t30\t+\textra\n\
+         chr1\t30\t40\tnamed_minus\t-\textra\textra2\n\
+         chr1\t35\t45\tbed_five\t7\n\
+         chr1\t40\t50\tproper\t42\t-\textra\textra2\textra3\n\
+         chr1\t50\t60\ttwelve_generic\t0\t+\tnot\ta\tvalid\tbed12\tblock\trecord\n",
+    );
+    let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
+
+    let (regions, (_, entries)) =
+        read_bedfile(&bed.path().to_string_lossy().into_owned(), false, &chroms);
+
+    assert_eq!(entries, 6);
+    assert_eq!(regions[0].name, "named");
+    assert_eq!(regions[0].strand, ".");
+    assert_eq!(regions[1].name, "Reg2");
+    assert_eq!(regions[1].strand, "+");
+    assert_eq!(regions[1].score, ".");
+    assert_eq!(regions[2].name, "named_minus");
+    assert_eq!(regions[2].strand, "-");
+    assert_eq!(regions[2].score, ".");
+    assert_eq!(regions[3].name, "bed_five");
+    assert_eq!(regions[3].score, "7");
+    assert_eq!(regions[3].strand, ".");
+    assert_eq!(regions[4].name, "proper");
+    assert_eq!(regions[4].strand, "-");
+    assert_eq!(regions[4].score, "42");
+    assert_eq!(regions[5].name, "twelve_generic");
+    assert_eq!(regions[5].strand, "+");
+}
+
+#[test]
+#[should_panic(expected = "BED12 exon/metagene functionality requires exactly 12 columns")]
+fn test_metagene_requires_exactly_bed12() {
+    let bed = write_bed("chr1\t10\t20\tname\t+\textra\textra\n");
+    let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
+    read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms);
+}
+
+#[test]
+#[should_panic(expected = "Failed to parse blockCount")]
+fn test_metagene_validates_bed12_block_types() {
+    let bed = write_bed("chr1\t10\t20\tname\t0\t+\t10\t20\t0\tbad\t10\t0\n");
+    let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
+    read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms);
+}
+
+#[test]
+fn test_nine_column_bed_is_not_misclassified_as_gtf() {
+    let bed = write_bed("chr1\t10\t20\tname\t0\t+\textra\textra\textra\n");
+    assert_eq!(
+        is_bed_or_gtf(&bed.path().to_string_lossy()),
+        "bed".to_string()
+    );
 }
