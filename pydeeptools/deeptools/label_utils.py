@@ -6,11 +6,12 @@ import numpy as np
 
 
 def truncate_label(label, max_characters):
+    """Retain up to ``max_characters`` and append an ellipsis if truncated."""
     label = str(label)
-    max_characters = max(4, int(max_characters))
+    max_characters = max(1, int(max_characters))
     if len(label) <= max_characters:
         return label
-    return f"{label[:max_characters - 3]}..."
+    return f"{label[:max_characters]}..."
 
 
 def _label_tokens(label):
@@ -59,7 +60,7 @@ def smart_labels(labels):
 
 class LabelTruncator:
     def __init__(self, matrix, mode, plot_width, plot_height, per_group):
-        self.characters_per_4cm = {'sample': 15, 'region': 15}
+        self.characters_per_4cm = {'sample': 16, 'region': 16}
         self.mode = mode
         self.plot_width = plot_width
         self.plot_height = plot_height

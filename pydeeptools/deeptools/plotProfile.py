@@ -45,7 +45,7 @@ def parse_arguments(args=None):
     parser.add_argument('--classic-view', '--classicView', action='store_true',
                         help='Use the deepTools 3.5.6 plotProfile rendering style while retaining current matrix compatibility.')
     parser.add_argument('--truncate-labels', '--truncateLabels', choices=['always', 'never', 'auto', 'smart'], default='always',
-                        help='Truncate sample and region labels using 15 characters per 4 cm; smart extracts shared file structure.')
+                        help='Truncate sample and region labels after retaining 16 characters per 4 cm; smart extracts shared file structure.')
     add_config_arguments(parser)
     return parser
 

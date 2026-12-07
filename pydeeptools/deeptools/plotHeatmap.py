@@ -29,12 +29,12 @@ plt.ioff()
 
 
 def truncate_label(label, max_characters):
-    """Truncate a label to a total width that includes the ellipsis."""
+    """Retain up to ``max_characters`` and append an ellipsis if truncated."""
     label = str(label)
-    max_characters = max(4, int(max_characters))
+    max_characters = max(1, int(max_characters))
     if len(label) <= max_characters:
         return label
-    return f"{label[:max_characters - 3]}..."
+    return f"{label[:max_characters]}..."
 
 
 def _label_tokens(label):
@@ -90,7 +90,7 @@ class LabelTruncator:
     """Dimension-aware label truncation for sample and region roles."""
 
     def __init__(self, matrix, mode, heatmap_width, heatmap_height, per_group):
-        self.characters_per_4cm = {'sample': 15, 'region': 15}
+        self.characters_per_4cm = {'sample': 16, 'region': 16}
         self.mode = mode
         self.heatmap_width = heatmap_width
         self.heatmap_height = heatmap_height
@@ -167,7 +167,7 @@ def parse_arguments(args=None):
         choices=['always', 'never', 'auto', 'smart'],
         default='always',
         help='Truncate sample and region labels using limits scaled to each panel. '
-             'Sample and region labels allow 15 characters per 4 cm. Auto truncates '
+             'Sample and region labels retain 16 characters per 4 cm before the ellipsis. Auto truncates '
              'only crowded or undersized panels; smart extracts shared file structure.')
 
     add_config_arguments(parser)

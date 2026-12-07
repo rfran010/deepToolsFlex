@@ -8,6 +8,7 @@ from matplotlib.testing.compare import compare_images
 from PIL import Image
 
 import deeptools.plotHeatmap
+from deeptools.label_utils import truncate_label as truncate_profile_label
 from deeptools.plotHeatmap import LabelTruncator, smart_labels, truncate_label
 
 TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_data")
@@ -246,9 +247,11 @@ def test_plotHeatmap_classic_view_matches_v3_layout():
         cleanup(plotfile)
 
 
-def test_truncate_label_includes_ellipsis_in_limit():
-    assert truncate_label("abcdefghijklmnop", 15) == "abcdefghijkl..."
-    assert truncate_label("short", 15) == "short"
+def test_truncate_label_appends_ellipsis_after_limit():
+    assert truncate_label("abcdefghijklmnopqrst", 16) == "abcdefghijklmnop..."
+    assert truncate_profile_label("abcdefghijklmnopqrst", 16) == "abcdefghijklmnop..."
+    assert truncate_label("abcdefghijklmnop", 16) == "abcdefghijklmnop"
+    assert truncate_label("short", 16) == "short"
 
 
 def test_label_truncator_scales_roles_and_dimensions():
@@ -266,10 +269,10 @@ def test_label_truncator_scales_roles_and_dimensions():
             return 2
 
     policy = LabelTruncator(Matrix(), "always", 4, 8, False)
-    assert policy.column("abcdefghijklmnop", "sample") == "abcdefghijkl..."
-    assert policy.column("abcdefghijklmnop", "region") == "abcdefghijkl..."
+    assert policy.column("abcdefghijklmnopqrst", "sample") == "abcdefghijklmnop..."
+    assert policy.column("abcdefghijklmnopqrst", "region") == "abcdefghijklmnop..."
     # The two region rows receive 1/3 and 2/3 of the available height.
-    assert policy.row("abcdefghijkl", "region", 0) == "abcdefg..."
+    assert policy.row("abcdefghijkl", "region", 0) == "abcdefghijk..."
     assert policy.row("abcdefghijkl", "region", 1) == "abcdefghijkl"
 
 
