@@ -1,6 +1,6 @@
 # Contributing
 
-**Welcome to deepTools GitHub repository! Please check the following instructions
+**Welcome to the deepToolsFlex GitHub repository! Please check the following instructions
 for contributing to the repository :**
 
 ## Adding features or fixing bugs
@@ -9,7 +9,7 @@ for contributing to the repository :**
 * Check out a feature or bug branch the you want to work on
 * Add your changes
 * Update README when needed
-* Submit a pull request to upstream repo
+* Submit a pull request to this repository
 * Add description of your changes
 * Make sure your PR follows the [Conventional Commits](https://www.conventionalcommits.org/) format
 * do NOT make changes to CHANGELOG.md, release-please will handle that
