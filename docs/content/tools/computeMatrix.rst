@@ -13,6 +13,13 @@ computeMatrix
 
 .. note:: As of deepTools 4.0.0, ``computeMatrix`` uses a new Rust-backed core. Region files (BED/GTF) and ``--blackListFileName`` may be gzip-compressed, and blacklist filtering is done at base-pair resolution rather than by rejecting whole genomic chunks.
 
+The first input bigWig defines the chromosome names and lengths used for region selection.
+If a retained region's chromosome is absent from a later bigWig, ``computeMatrix`` warns
+once per affected file and chromosome and treats the signal from that file as missing.
+With ``--missingDataAsZero``, the missing bins from that track contribute zeros.
+
+BED input may contain any number of tab-separated columns as long as chromosome, start, and end are present. Column 4 is used as the region name when it is not a strand marker; otherwise a ``RegN`` placeholder is generated. Strand markers (``+`` or ``-``) are recognized in columns 4, 5, or 6 and records are normalized internally to BED6, with ``.`` placeholders for missing names or scores. When ``--metagene`` requests exon/block behavior, BED input must instead be a valid, exactly 12-column BED12 record; its numeric, strand, RGB, block-count, block-size, and block-start fields are validated.
+
 Details
 ^^^^^^^
 
@@ -21,9 +28,134 @@ Details
 * for computing the signal distribution **relative to a point** (``reference-point``), e.g., the beginning or end of each genomic region
 * for computing the signal **over a set of regions** (``scale-regions``) where all regions are scaled to the same size
 
+Region inputs accept ``--regions`` as an alias for ``--regionsFileName`` (and ``-R``).
+The ``regions`` header is likewise accepted in a parameter table.
+Use ``--regionsLabel`` or a ``regionsLabel`` manifest column to store one label
+per input region file in the matrix. The plotters inherit these labels. Labels
+may repeat; region groups and their boundaries remain independent.
+
 .. image:: ../../images/computeMatrix_modes.png
 
 ``computeMatrix`` is tightly connected to ``plotHeatmap`` and ``plotProfile``: it takes the values of all the signal files and all genomic regions that you would like to plot and computes the corresponding data matrix.
+
+Tool defaults can be loaded with ``--config`` and sample/region arguments can be supplied
+from YAML, JSON, or a header-based table with ``--fileParameters``. See
+:doc:`../deeptoolsflex_features` for precedence, header normalization, blank-cell handling,
+relative paths, and complete templates.
+
+Replicates and stranded signal
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The signal interfaces are alternatives and cannot be combined in one command:
+
+* ``-S/--scoreFileName`` is the legacy unstranded interface. Every path is one
+  displayed sample; it does not group comma-separated replicates.
+* ``--signal`` is the replicate-aware unstranded interface. Every space-separated
+  argument is one biological sample, and comma-separated paths within it are
+  replicates.
+* ``--signalPlus`` and ``--signalMinus`` form the replicate-aware stranded
+  interface. Corresponding positions describe the plus and minus tracks for one
+  biological sample and enable sense/antisense mapping.
+
+Thus ``--signal`` replaces ``--scoreFileName`` when replicate grouping or internal
+path expansion is desired; it is not an additional signal source. Separate biological
+samples with spaces and replicates within a sample with commas. Path expansion is performed by
+``computeMatrix`` itself, so quoted glob patterns, ``~``, and environment
+variables do not depend on shell expansion::
+
+    computeMatrix reference-point \
+        -R genes.bed \
+        --signal 'sample1_rep*.bw' sample2_rep1.bw,sample2_rep2.bw \
+        --replicateSummary mean \
+        -o matrix.gz
+
+When ``--samplesLabel`` is omitted, ``--replicateLabels auto`` (the default)
+derives one label from all replicate paths in each biological sample. Auto uses
+``smart`` mode: technical tokens and file extensions such as CPM, RPM, RPKM,
+FPKM, TPM, FC, LFC, log2FC, bigWig, BAM, BED, bedGraph, and related variants
+are removed case-insensitively; replicate prefixes are compacted; and prefixes
+or suffixes common across all biological samples are removed while preserving
+condition-specific text. Explicit ``--samplesLabel`` values are used unchanged
+unless ``--replicateSummary none`` expands one source sample into multiple
+replicate samples; in that case one source label is expanded as ``_rep1``,
+``_rep2``, and so on. An already-expanded label list is preserved unchanged.
+
+Other ``--replicateLabels`` modes are available:
+
+* ``first`` or ``last`` uses the corresponding replicate filename.
+* ``seq`` generates ``Sample1``, ``Sample2``, and so on.
+* ``cat`` concatenates every replicate filename.
+* ``merge`` merges filenames positionally and joins distinct components with
+  ``+`` while retaining shared structure.
+* ``common`` retains only components common to every replicate in a sample.
+* ``smart`` performs the compact technical-token and cross-sample reduction
+  used by ``auto``.
+
+For stranded input, plus and minus files at the same sample position contribute
+to the same biological label before optional ``_sense`` and ``_antisense``
+suffixes are added.
+
+Use ``--signalPlus`` and ``--signalMinus`` for strand-specific bigWigs. In
+the absence of ``--sense`` or ``--antisense``, replicates are first combined
+with ``--replicateSummary`` (mean by default), then the summarized plus and
+minus tracks are combined with ``--strandSummary`` (sum by default). Thus the
+default represents the total signal across both strands without weighting a
+strand by its replicate count. Unequal plus/minus replicate counts are allowed
+but produce a warning, with an additional warning about weighting when
+replicates are summed.
+
+Set ``--replicateSummary none`` to emit every comma-separated replicate as an
+independent matrix sample, equivalent to supplying those files as separate
+space-separated samples. For stranded inputs, plus and minus replicates are
+paired by their comma-separated position; an unmatched replicate receives a
+missing opposite strand. Sense/antisense expansion is then applied to every
+replicate pair. Replicate-label modes operate on the expanded singleton
+samples, while source-level explicit labels gain ``_repN`` suffixes. Replicate
+variation cannot be calculated in this mode because no replicates remain
+within an output sample.
+
+With ``--sense``, plus signal is assigned to plus-strand regions and minus
+signal to minus-strand regions. ``--antisense`` performs the opposite mapping
+and writes its signal as negative values. If both flags are present, each
+biological sample produces separate ``<label>_sense`` and
+``<label>_antisense`` matrix samples. A missing plus or minus input is allowed;
+use the whole-sample placeholder ``none`` to preserve positional pairing, and
+regions requiring the absent strand receive missing values. Unstranded ``.``
+regions are skipped with a warning when either directional mode is used.
+
+.. note::
+   With ``--metagene``, exon/block splicing is applied only within the
+   annotated region of interest. Upstream and downstream flanking sequence is
+   kept in genomic coordinates and is not spliced at boundaries outside that
+   region. Consequently, sense/antisense profiles can retain boundary-related
+   structure in the flanks; for example, antisense signal from a divergent
+   promoter can still show exon-boundary features.
+
+``--absoluteValues auto`` (the default) converts an all-negative input track
+to magnitudes, preserves an all-positive track, and preserves a mixed-sign
+track with a warning. ``always`` forces magnitudes and ``never`` preserves
+input signs; ``--absolutelyNot`` is a shorthand for ``never``. Plus tracks
+containing negative values and mixed-sign minus tracks also produce diagnostic
+warnings. Antisense output is negated by default; ``--noNegation`` disables
+that final step.
+
+``--transform`` can apply ``log2``, ``log10``, ``zscore``, or 0--100
+``minmax`` scaling before replicate and strand aggregation. Use
+``--transform-pseudocount`` for logarithmic transforms and
+``--transform-scope local|global`` to choose per-sample or pooled statistics.
+Sense output is zero-anchored and non-negative; antisense output is
+zero-anchored and non-positive unless ``--noNegation`` is used. The transform
+settings and sample kinds are stored in the matrix header so plotting tools can
+avoid ambiguous suffix-based interpretation and warn before a second transform.
+
+``--replicateVariation sd`` or ``--replicateVariation sem`` writes a matching
+matrix containing the per-bin sample standard deviation or standard error.
+Every directional output track group must contain at least two replicates. For
+combined plus/minus samples, strand replicates are treated as independent
+observations for variation, and at least two total observations are required.
+Use
+``--outFileNameVariation`` to choose its path; otherwise the companion path is
+``<outFileName>.variation.gz``.
 
 See :doc:`plotHeatmap` and :doc:`plotProfile` for example plots.
 
@@ -37,6 +169,8 @@ The following tables summarizes the kinds of optional outputs that are available
 |  **optional output type**         | **command**                    | **computeMatrix** | **plotHeatmap** | **plotProfile** |
 +-----------------------------------+--------------------------------+-------------------+-----------------+-----------------+
 | values underlying the heatmap     | ``--outFileNameMatrix``        | yes               | yes             | no              |
++-----------------------------------+--------------------------------+-------------------+-----------------+-----------------+
+| replicate variation matrix        | ``--outFileNameVariation``     | yes               | no              | no              |
 +-----------------------------------+--------------------------------+-------------------+-----------------+-----------------+
 | values underlying the profile     | ``--outFileNameData``          | no                | yes             | yes             |
 +-----------------------------------+--------------------------------+-------------------+-----------------+-----------------+

@@ -1,0 +1,3 @@
+signalPlus	signalMinus	samplesLabel	regionsFileName
+signals/sample1_rep1.plus.bw,signals/sample1_rep2.plus.bw	signals/sample1_rep1.minus.bw,signals/sample1_rep2.minus.bw	sample1	regions/genes.bed
+signals/sample2_rep1.plus.bw,signals/sample2_rep2.plus.bw	signals/sample2_rep1.minus.bw,signals/sample2_rep2.minus.bw	sample2

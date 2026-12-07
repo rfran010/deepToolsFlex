@@ -1,0 +1,9 @@
+# Tool defaults are read with --config.
+plotHeatmap:
+  truncateLabels: never
+  dpi: 200
+plotProfile:
+  truncateLabels: smart
+computeMatrix:
+  numberOfProcessors: 4
+  replicateSummary: mean

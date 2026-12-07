@@ -1,0 +1,14 @@
+{
+  "computeMatrix": {
+    "signalPlus": [
+      ["signals/sample1_rep1.plus.bw", "signals/sample1_rep2.plus.bw"],
+      ["signals/sample2_rep1.plus.bw", "signals/sample2_rep2.plus.bw"]
+    ],
+    "signalMinus": [
+      ["signals/sample1_rep1.minus.bw", "signals/sample1_rep2.minus.bw"],
+      ["signals/sample2_rep1.minus.bw", "signals/sample2_rep2.minus.bw"]
+    ],
+    "samplesLabel": ["sample1", "sample2"],
+    "regionsFileName": ["regions/genes.bed"]
+  }
+}

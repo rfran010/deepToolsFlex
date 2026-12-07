@@ -13,6 +13,8 @@ multiBamSummary
 
 .. note:: As of deepTools 4.0.0, ``multiBamSummary`` uses a new Rust-backed core. Region files (BED/GTF) and ``--blackListFileName`` may be gzip-compressed, and blacklist filtering is done at base-pair resolution rather than by rejecting whole genomic chunks.
 
+BED-file mode accepts arbitrary additional columns after the required chromosome, start, and end fields. Names are read from column 4 when present, strand markers are recognized in columns 4--6, and missing BED6 fields receive ``RegN``/``.`` placeholders. ``--metagene`` is stricter and requires validated 12-column BED12 input when BED exon blocks are used.
+
 
 Example
 ^^^^^^^
