@@ -611,6 +611,11 @@ def plotMatrix(hm, outFileName,
 
 
 def main(args=None):
+    # Resample heatmap images when their display size differs from the matrix
+    # resolution. Set this here rather than in matplotlib_defaults so the
+    # rendering change remains scoped to plotHeatmap.
+    matplotlib.rcParams["image.resample"] = True
+
     args = process_args(args)
     hm = heatmapper.heatmapper()
     hm.read_matrix_file(args.matrixFile, numberOfProcessors=args.numberOfProcessors)

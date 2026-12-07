@@ -1,6 +1,7 @@
 import os
 import tempfile
 
+import matplotlib
 import matplotlib.pyplot as plt
 import pytest
 from matplotlib.testing.compare import compare_images
@@ -85,6 +86,25 @@ def test_plotHeatmap_default():
 
     finally:
         cleanup(plotfile)
+
+
+def test_plotHeatmap_enables_image_resampling():
+    """plotHeatmap enables Matplotlib resampling without external setup."""
+    previous = matplotlib.rcParams["image.resample"]
+    matplotlib.rcParams["image.resample"] = False
+
+    args = (
+        f"--matrixFile {TEST_DATA}/computeMatrix_result1.gz"
+    ).split()
+
+    plotfile = None
+    try:
+        plotfile = run_plotHeatmap(args)
+        assert matplotlib.rcParams["image.resample"] is True
+    finally:
+        matplotlib.rcParams["image.resample"] = previous
+        if plotfile is not None:
+            cleanup(plotfile)
 
 
 def test_plotHeatmap_ggplot():
