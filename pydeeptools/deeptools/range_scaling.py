@@ -202,17 +202,27 @@ def resolve_ranges(panel_values, groups, min_specs, max_specs,
     autos = {}
     for group, chunks in pooled.items():
         values = np.concatenate(chunks)
-        autos[group] = (float(np.percentile(values, lower_percentile)),
-                        float(np.percentile(values, upper_percentile)))
+        autos[group] = tuple(map(float, np.percentile(
+            values, [lower_percentile, upper_percentile, 0, 100])))
     mins, maxs = [], []
     for index, group in enumerate(groups):
-        auto_min, auto_max = autos.get(group, (None, None))
-        lo = auto_min if min_specs[index] == "auto" else min_specs[index]
-        hi = auto_max if max_specs[index] == "auto" else max_specs[index]
-        if lo is not None and hi is not None and lo == hi and \
-                min_specs[index] == max_specs[index] == "auto":
-            padding = max(abs(lo) * 0.01, 1e-12)
-            lo, hi = lo - padding, hi + padding
+        auto_min, auto_max, data_min, data_max = autos.get(group, (None,) * 4)
+        use_auto_min = min_specs[index] == "auto"
+        use_auto_max = max_specs[index] == "auto"
+        lo = auto_min if use_auto_min else min_specs[index]
+        hi = auto_max if use_auto_max else max_specs[index]
+        if lo is not None and hi is not None and lo == hi and (use_auto_min or use_auto_max):
+            # Sparse signal can leave the percentile range with zero width.
+            if use_auto_min:
+                lo = data_min
+            if use_auto_max:
+                hi = data_max
+            if lo == hi:
+                padding = max(abs(lo) * 0.01, 1e-12)
+                if use_auto_min:
+                    lo -= padding
+                if use_auto_max:
+                    hi += padding
         if lo is not None and hi is not None and lo >= hi:
             raise RangeScalingError(
                 f"plot {index + 1} has minimum {lo} greater than or equal to maximum {hi}")

@@ -88,11 +88,23 @@ def test_zero_endpoint_is_retained_and_invalid_range_errors():
     assert maxs == [3.0]
     with pytest.raises(ValueError, match="greater than or equal"):
         range_scaling.resolve_ranges([np.array([1, 2])], ["A"], [2], [1])
+    with pytest.raises(ValueError, match="greater than or equal"):
+        range_scaling.resolve_ranges([np.array([1, 2])], ["A"], [0], [0])
 
+
+@pytest.mark.parametrize(("signal", "low", "high", "expected"), [
+    (0.25, 0.0, "auto", (0.0, 0.25)),
+    (0.25, "auto", "auto", (0.0, 0.25)),
+    (-0.25, "auto", 0.0, (-0.25, 0.0)),
+    (0.0, 0.0, "auto", (0.0, 1e-12)),
+    (0.0, "auto", "auto", (-1e-12, 1e-12)),
+])
+def test_collapsed_heatmap_percentiles_use_group_extrema(signal, low, high, expected):
     mins, maxs = range_scaling.resolve_ranges(
-        [np.zeros(3)], ["A"], ["auto"], ["auto"])
-    assert mins[0] < 0 < maxs[0]
-
+        [np.zeros(100), np.r_[np.zeros(100), signal]],
+        ["disc", "disc"], [low, low], [high, high],
+    )
+    assert list(zip(mins, maxs)) == [expected, expected]
 
 def test_strand_endpoints_rejected_for_shared_per_group_axis():
     with pytest.raises(ValueError, match="cannot be used with --perGroup"):
