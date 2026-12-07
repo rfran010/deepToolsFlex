@@ -1,8 +1,10 @@
 
 import argparse
 import copy
+import os
 import re
 import sys
+from collections import Counter
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -23,6 +25,122 @@ from deeptools.heatmapper_utilities import justify_text, plot_single
 debug = 0
 plt.ioff()
 
+
+def truncate_label(label, max_characters):
+    """Truncate a label to a total width that includes the ellipsis."""
+    label = str(label)
+    max_characters = max(4, int(max_characters))
+    if len(label) <= max_characters:
+        return label
+    return f"{label[:max_characters - 3]}..."
+
+
+def _label_tokens(label):
+    """Split a file-like label into structural tokens."""
+    tokens = [token for token in re.split(r'[._-]+', os.path.basename(str(label))) if token]
+    file_extensions = {'bam', 'bed', 'bedgraph', 'bw', 'bigwig', 'cram', 'gz'}
+    if len(tokens) > 1 and tokens[-1].lower() in file_extensions:
+        tokens[-2] = f"{tokens[-2]}.{tokens[-1]}"
+        tokens.pop()
+    return tokens
+
+
+def smart_labels(labels):
+    """Return a shared structural header and the unique part of each label."""
+    labels = [str(label) for label in labels]
+    if len(labels) < 2:
+        return None, labels
+    token_lists = [_label_tokens(label) for label in labels]
+    common = Counter(token_lists[0])
+    for tokens in token_lists[1:]:
+        common &= Counter(tokens)
+    if not common:
+        return None, labels
+
+    remaining_common = common.copy()
+    representative = []
+    for token in token_lists[0]:
+        if remaining_common[token]:
+            representative.append(token)
+            remaining_common[token] -= 1
+
+    unique_labels = []
+    for tokens in token_lists:
+        remaining = common.copy()
+        unique = []
+        for token in tokens:
+            if remaining[token]:
+                remaining[token] -= 1
+                continue
+            token = re.sub(r'(?i)^rep(?:licate)?(?=.)', '', token)
+            if token:
+                unique.append(token)
+        unique_labels.append('_'.join(unique))
+
+    if not representative or any(not label for label in unique_labels):
+        return None, labels
+    if len(set(unique_labels)) != len(unique_labels):
+        return None, labels
+    return ','.join(representative), unique_labels
+
+
+class LabelTruncator:
+    """Dimension-aware label truncation for sample and region roles."""
+
+    def __init__(self, matrix, mode, heatmap_width, heatmap_height, per_group):
+        self.characters_per_4cm = {'sample': 15, 'region': 15}
+        self.mode = mode
+        self.heatmap_width = heatmap_width
+        self.heatmap_height = heatmap_height
+        self.per_group = per_group
+        self.sample_count = matrix.get_num_samples()
+        self.group_count = matrix.get_num_groups()
+        self.smart_sets = {
+            'sample': smart_labels(matrix.sample_labels),
+            'region': smart_labels(matrix.group_labels),
+        }
+        group_sizes = np.diff(matrix.group_boundaries).astype(float)
+        self.group_heights = heatmap_height * group_sizes / group_sizes.sum()
+
+    def format(self, label, role, dimension_cm, crowded):
+        if self.mode == 'never' or (self.mode == 'auto' and not crowded and dimension_cm >= 4):
+            return str(label)
+        base = self.characters_per_4cm[role]
+        return truncate_label(label, round(base * dimension_cm / 4.0))
+
+    def smart_format(self, label, role, label_index, dimension_cm):
+        representative, unique_labels = self.smart_sets[role]
+        if representative is None or label_index is None or label_index >= len(unique_labels):
+            return self.format(label, role, dimension_cm, True)
+        base = self.characters_per_4cm[role]
+        unique = truncate_label(unique_labels[label_index], round(base * dimension_cm / 4.0))
+        if label_index == 0:
+            return f"{representative}\n{unique}"
+        return unique
+
+    def column(self, label, role, label_index=None):
+        column_count = self.group_count if self.per_group else self.sample_count
+        if self.mode == 'smart':
+            return self.smart_format(label, role, label_index, self.heatmap_width)
+        return self.format(label, role, self.heatmap_width, column_count > 1)
+
+    def row(self, label, role, row_index):
+        if self.per_group:
+            dimension = self.heatmap_height / self.sample_count
+            row_count = self.sample_count
+        else:
+            dimension = self.group_heights[row_index]
+            row_count = self.group_count
+        if self.mode == 'smart':
+            return self.smart_format(label, role, row_index, dimension)
+        return self.format(label, role, dimension, row_count > 1)
+
+    def profile_line(self, label, role, label_index=None):
+        line_count = self.sample_count if self.per_group else self.group_count
+        if self.mode == 'smart':
+            return self.smart_format(label, role, label_index, self.heatmap_width)
+        return self.format(label, role, self.heatmap_width, line_count > 1)
+
 def parse_arguments(args=None):
     parser = argparse.ArgumentParser(
         parents=[parserCommon.heatmapperMatrixArgs(),
@@ -42,6 +160,13 @@ def parse_arguments(args=None):
         action='store_true',
         help='Use the deepTools 3.5.6 plotHeatmap rendering style while retaining '
              'support for current computeMatrix files and options.')
+    parser.add_argument(
+        '--truncate-labels',
+        choices=['always', 'never', 'auto', 'smart'],
+        default='always',
+        help='Truncate sample and region labels using limits scaled to each panel. '
+             'Sample and region labels allow 15 characters per 4 cm. Auto truncates '
+             'only crowded or undersized panels; smart extracts shared file structure.')
 
     return parser
 
@@ -112,10 +237,12 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
 
     return grids
 
-def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, wspace, hspace, colorbar_position, label_rotation=45.0, classic_view=False):
+def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, wspace, hspace, colorbar_position, label_rotation=45.0, classic_view=False, label_truncator=None):
     """
     A function to add profile plots to the given figure, possibly in a custom grid subplot which mimics a tight layout (if wspace and hspace are not None)
     """
+    if label_truncator is None:
+        label_truncator = LabelTruncator(hm.matrix, 'never', 4, 4, perGroup)
     if wspace is not None and hspace is not None:
         if colorbar_position == 'side':
             gridsSub = gridspec.GridSpecFromSubplotSpec(1, iterNum, subplot_spec=grids[0, :-1], wspace=wspace, hspace=hspace)
@@ -131,10 +258,14 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
         else:
             title = hm.matrix.sample_labels[sample_id]
             tickIdx = sample_id
-        if not classic_view:
+        if not classic_view and label_truncator.mode != 'smart':
             title = title.replace('.bw', '')
             if not perGroup:
                 title = re.sub(r"\.filtered\..*", "", title)
+        title_role = 'region' if perGroup else 'sample'
+        title = label_truncator.column(title, title_role, sample_id)
+        if not classic_view and label_truncator.mode == 'never':
+            title = justify_text(title, 15)
 
         if sample_id > 0 and len(yMin) == 1 and len(yMax) == 1:
             ax_profile = fig.add_subplot(grids[0, sample_id])
@@ -147,23 +278,24 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
         if classic_view:
             ax_profile.set_title(title)
         else:
-            wrapped_title = justify_text(title, 15)
-            ax_profile.set_title(wrapped_title, loc="center", multialignment="left", fontsize=8.5)
+            ax_profile.set_title(title, loc="center", multialignment="left", fontsize=8.5)
 
 
         for group in range(iterNum2):
             if perGroup:
                 sub_matrix = hm.matrix.get_matrix(sample_id, group)
                 line_label = sub_matrix['sample']
-                if not classic_view:
+                if not classic_view and label_truncator.mode != 'smart':
                     line_label = re.sub(r"\.filtered\..*", "", line_label)
-                    line_label = justify_text(line_label, 15)
             else:
                 sub_matrix = hm.matrix.get_matrix(group, sample_id)
                 line_label = sub_matrix['group']
-                if not classic_view:
+                if not classic_view and label_truncator.mode != 'smart':
                     line_label = line_label.replace('.bed', '')
-                    line_label = justify_text(line_label, 15)
+            line_role = 'sample' if perGroup else 'region'
+            line_label = label_truncator.profile_line(line_label, line_role, group)
+            if not classic_view and label_truncator.mode == 'never':
+                line_label = justify_text(line_label, 15)
 
             plot_single(ax_profile, sub_matrix['matrix'],
                         averageType,
@@ -235,10 +367,13 @@ def plotMatrix(hm, outFileName,
                label_rotation=45.0,
                dpi=200,
                interpolation_method='auto',
-               classic_view=False):
+               classic_view=False,
+               truncate_labels='always'):
 
     if colorMapDict is None:
         colorMapDict = {'colorMap': ['binary'], 'missingDataColor': 'black', 'alpha': 1.0}
+    label_truncator = LabelTruncator(
+        hm.matrix, truncate_labels, heatmapWidth, heatmapHeight, perGroup)
     hm.reference_point_label = hm.parameters['ref point']
     if reference_point_label is not None:
         hm.reference_point_label = [reference_point_label] * hm.matrix.get_num_samples()
@@ -429,7 +564,7 @@ def plotMatrix(hm, outFileName,
         ax_list = addProfilePlot(
             hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType,
             plot_type, yAxisLabel, color_list, yMin, yMax, None, None,
-            colorbar_position, label_rotation, classic_view)
+            colorbar_position, label_rotation, classic_view, label_truncator)
 
         if classic_view:
             if legend_location != 'none':
@@ -480,7 +615,7 @@ def plotMatrix(hm, outFileName,
 
             if group == first_group and not showSummaryPlot and not perGroup:
                 title = hm.matrix.sample_labels[sample]
-                ax.set_title(title)
+                ax.set_title(label_truncator.column(title, 'sample', sample))
 
             if box_around_heatmaps is False:
                 # Turn off the boxes around the individual heatmaps
@@ -526,8 +661,11 @@ def plotMatrix(hm, outFileName,
 
             if perGroup:
                 group_label = sub_matrix['group']
-                if not classic_view:
-                    group_label = justify_text(group_label.replace('.bed', ''), 15)
+                if not classic_view and label_truncator.mode != 'smart':
+                    group_label = group_label.replace('.bed', '')
+                group_label = label_truncator.column(group_label, 'region', group_idx)
+                if not classic_view and label_truncator.mode == 'never':
+                    group_label = justify_text(group_label, 15)
                 ax.axes.set_xlabel(group_label)
                 if sample < hm.matrix.get_num_samples() - 1:
                     ax.axes.get_xaxis().set_visible(False)
@@ -538,20 +676,26 @@ def plotMatrix(hm, outFileName,
             ax.axes.set_yticks([])
             if perGroup and group == 0:
                 sample_label = sub_matrix['sample']
+                sample_label = label_truncator.row(sample_label, 'sample', sample)
+                if not classic_view and label_truncator.mode == 'never':
+                    sample_label = justify_text(sample_label, 15)
                 if classic_view:
                     ax.axes.set_ylabel(sample_label)
                 else:
                     font_size = 6 if numsamples >= 6 else 8
-                    ax.axes.set_ylabel(justify_text(sample_label, 15), fontsize=font_size)
+                    ax.axes.set_ylabel(sample_label, fontsize=font_size)
             elif not perGroup and sample == 0:
                 group_label = sub_matrix['group']
+                if not classic_view and label_truncator.mode != 'smart':
+                    group_label = group_label.replace('.bed', '')
+                group_label = label_truncator.row(group_label, 'region', group_idx)
+                if not classic_view and label_truncator.mode == 'never':
+                    group_label = justify_text(group_label, 15)
                 if classic_view:
                     ax.axes.set_ylabel(group_label)
                 else:
                     font_size = 6 if group >= 6 else 8
-                    ax.axes.set_ylabel(
-                        justify_text(group_label.replace('.bed', ''), 15),
-                        fontsize=font_size)
+                    ax.axes.set_ylabel(group_label, fontsize=font_size)
 
             # Plot vertical lines at tick marks if desired
             if linesAtTickMarks:
@@ -750,4 +894,5 @@ def main(args=None):
                label_rotation=label_rotation,
                dpi=args.dpi,
                interpolation_method=args.interpolationMethod,
-               classic_view=args.classic_view)
+               classic_view=args.classic_view,
+               truncate_labels=args.truncate_labels)

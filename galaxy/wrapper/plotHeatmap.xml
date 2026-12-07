@@ -34,6 +34,7 @@
 
             #if $advancedOpt.showAdvancedOpt == "yes"
                 $advancedOpt.classic_view
+                --truncate-labels '$advancedOpt.truncate_labels'
                 #if $advancedOpt.sortRegions:
                     --sortRegions '$advancedOpt.sortRegions'
                 #end if
@@ -118,6 +119,14 @@
                 truevalue="--classic-view" falsevalue="" checked="false"
                 label="Use classic deepTools 3.5.6 rendering"
                 help="Restores v3 label, tick, profile color, legend, and tight-canvas behavior while retaining current matrix compatibility." />
+            <param argument="--truncate-labels" type="select"
+                label="Truncate long sample and region labels"
+                help="Limits scale with panel dimensions: 15 characters per 4 cm. Smart extracts shared file-name structure and displays only the unique components for subsequent labels.">
+                <option value="always" selected="true">always</option>
+                <option value="auto">auto, only for crowded or undersized panels</option>
+                <option value="smart">smart, extract shared file structure</option>
+                <option value="never">never</option>
+            </param>
             <expand macro="sortRegions" />
             <expand macro="sortUsing" />
             <expand macro="sortUsingSamples" />

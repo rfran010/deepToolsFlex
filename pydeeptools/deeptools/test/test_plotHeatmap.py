@@ -8,6 +8,7 @@ from matplotlib.testing.compare import compare_images
 from PIL import Image
 
 import deeptools.plotHeatmap
+from deeptools.plotHeatmap import LabelTruncator, smart_labels, truncate_label
 
 TEST_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_data")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_plotHeatmap")
@@ -64,11 +65,12 @@ def cleanup(plotfile):
         os.remove(plotfile)
 
 
-def test_plotHeatmap_default():
-    """Image comparison test for default output."""
+def test_plotHeatmap_untruncated_rendering_regression():
+    """Image comparison for the pre-truncation rendering."""
 
     args = (
-        f"--matrixFile {TEST_DATA}/computeMatrix_result1.gz"
+        f"--matrixFile {TEST_DATA}/computeMatrix_result1.gz "
+        "--truncate-labels never"
     ).split()
 
     plotfile = run_plotHeatmap(args)
@@ -199,3 +201,97 @@ def test_plotHeatmap_classic_view_matches_v3_layout():
             assert image.size == (401, 2165)
     finally:
         cleanup(plotfile)
+
+
+def test_truncate_label_includes_ellipsis_in_limit():
+    assert truncate_label("abcdefghijklmnop", 15) == "abcdefghijkl..."
+    assert truncate_label("short", 15) == "short"
+
+
+def test_label_truncator_scales_roles_and_dimensions():
+    class Matrix:
+        group_boundaries = (0, 1, 3)
+        sample_labels = ("sample one", "sample two")
+        group_labels = ("group one", "group two")
+
+        @staticmethod
+        def get_num_samples():
+            return 2
+
+        @staticmethod
+        def get_num_groups():
+            return 2
+
+    policy = LabelTruncator(Matrix(), "always", 4, 8, False)
+    assert policy.column("abcdefghijklmnop", "sample") == "abcdefghijkl..."
+    assert policy.column("abcdefghijklmnop", "region") == "abcdefghijkl..."
+    # The two region rows receive 1/3 and 2/3 of the available height.
+    assert policy.row("abcdefghijkl", "region", 0) == "abcdefg..."
+    assert policy.row("abcdefghijkl", "region", 1) == "abcdefghijkl"
+
+
+def test_label_truncator_auto_leaves_uncrowded_default_panel_alone():
+    class Matrix:
+        group_boundaries = (0, 1)
+        sample_labels = ("sample",)
+        group_labels = ("group",)
+
+        @staticmethod
+        def get_num_samples():
+            return 1
+
+        @staticmethod
+        def get_num_groups():
+            return 1
+
+    policy = LabelTruncator(Matrix(), "auto", 4, 4, False)
+    assert policy.column("a very long sample label", "sample") == "a very long sample label"
+
+
+def test_smart_labels_extract_shared_file_structure():
+    labels = [
+        "RNA_NT_0H_RepT1.uniqMappers.minus.CPM.bw",
+        "RNA_NT_0H_RepT3.uniqMappers.minus.CPM.bw",
+        "RNA_NT_0H_RepT1.uniqMappers.plus.CPM.bw",
+        "RNA_NT_0H_RepT3.uniqMappers.plus.CPM.bw",
+        "RNA_DOX_48H_RepT1.uniqMappers.minus.CPM.bw",
+        "RNA_DOX_48H_RepT3.uniqMappers.minus.CPM.bw",
+        "RNA_DOX_48H_RepT1.uniqMappers.plus.CPM.bw",
+        "RNA_DOX_48H_RepT3.uniqMappers.plus.CPM.bw",
+    ]
+    representative, unique = smart_labels(labels)
+    assert representative == "RNA,uniqMappers,CPM.bw"
+    assert unique == [
+        "NT_0H_T1_minus",
+        "NT_0H_T3_minus",
+        "NT_0H_T1_plus",
+        "NT_0H_T3_plus",
+        "DOX_48H_T1_minus",
+        "DOX_48H_T3_minus",
+        "DOX_48H_T1_plus",
+        "DOX_48H_T3_plus",
+    ]
+
+
+def test_smart_label_policy_attaches_representative_to_first_label():
+    class Matrix:
+        group_boundaries = (0, 1)
+        sample_labels = (
+            "RNA_NT_RepT1.uniqMappers.minus.CPM.bw",
+            "RNA_DOX_RepT2.uniqMappers.plus.CPM.bw",
+        )
+        group_labels = ("genes",)
+
+        @staticmethod
+        def get_num_samples():
+            return 2
+
+        @staticmethod
+        def get_num_groups():
+            return 1
+
+    policy = LabelTruncator(Matrix(), "smart", 4, 4, False)
+    assert policy.column(Matrix.sample_labels[0], "sample", 0) == (
+        "RNA,uniqMappers,CPM.bw\nNT_T1_minus"
+    )
+    assert policy.column(Matrix.sample_labels[1], "sample", 1) == "DOX_T2_plus"
