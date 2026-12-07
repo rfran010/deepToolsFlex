@@ -37,6 +37,25 @@ def test_biological_groups_expand_and_strands_can_split():
         matrix, legacy, False, ["A", "B"], "together", "none", "heat") == ["A", "A", "B", "B"]
 
 
+def test_biological_sample_labels_expand_by_parent_and_kind():
+    assert range_scaling.expand_sample_labels(
+        PARAMETERS, ["RNA", "PRO"], 4) == [
+            "RNA_sense", "RNA_antisense", "PRO_sense", "PRO_antisense"]
+    explicit = ["one", "two", "three", "four"]
+    assert range_scaling.expand_sample_labels(PARAMETERS, explicit, 4) == explicit
+    assert range_scaling.expand_sample_labels(
+        {"sample_parent_indices": [0], "sample_kinds": ["sense"]},
+        ["RNA"], 1) == ["RNA_sense"]
+
+
+def test_sample_label_expansion_requires_matching_kind_metadata():
+    with pytest.raises(range_scaling.RangeScalingError, match="sample_kinds metadata"):
+        range_scaling.expand_sample_labels(
+            {"sample_parent_indices": [0, 0]}, ["RNA"], 2)
+    assert range_scaling.expand_sample_labels(
+        {"sample_parent_indices": [0, 1]}, ["RNA", "PRO"], 2) == ["RNA", "PRO"]
+
+
 def test_local_mode_overrides_named_groups_for_selected_component():
     matrix = Matrix()
     heat = range_scaling.panel_groups(

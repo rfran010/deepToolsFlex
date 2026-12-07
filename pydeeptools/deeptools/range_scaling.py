@@ -60,6 +60,36 @@ def sample_kinds(parameters, count):
     return kinds
 
 
+def expand_sample_labels(parameters, labels, count):
+    """Expand biological labels across sense/antisense matrix children."""
+    labels = list(labels or [])
+    parents = list(parameters.get("sample_parent_indices") or [])
+    if len(parents) != count:
+        return labels
+    unique_parents = list(dict.fromkeys(parents))
+    if len(labels) != len(unique_parents):
+        return labels
+    kinds = [str(kind).lower() for kind in parameters.get("sample_kinds") or []]
+    if len(labels) == count and len(kinds) != count:
+        return labels
+    if len(kinds) != count:
+        raise RangeScalingError(
+            "cannot expand biological sample labels because sample_kinds metadata "
+            "does not match the displayed sample count")
+    label_by_parent = dict(zip(unique_parents, labels))
+    expanded = []
+    for parent, kind in zip(parents, kinds):
+        label = label_by_parent[parent]
+        if kind in ("sense", "antisense"):
+            if not label.lower().endswith(f"_{kind}"):
+                label = f"{label}_{kind}"
+        elif parents.count(parent) > 1:
+            raise RangeScalingError(
+                f"cannot expand label {label!r}: child sample kind {kind!r} is ambiguous")
+        expanded.append(label)
+    return expanded
+
+
 def effective_strand_mode(per_group, strand_mode):
     """Apply the shared-axis rule for ``--perGroup`` panels."""
     if per_group and strand_mode == "separate":

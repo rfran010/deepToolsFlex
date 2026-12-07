@@ -666,7 +666,12 @@ def main(args=None):
         hm.matrix.set_group_labels(args.regionsLabel)
 
     if args.samplesLabel and len(args.samplesLabel):
-        hm.matrix.set_sample_labels(args.samplesLabel)
+        try:
+            labels = range_scaling.expand_sample_labels(
+                hm.parameters, args.samplesLabel, hm.matrix.get_num_samples())
+            hm.matrix.set_sample_labels(labels)
+        except range_scaling.RangeScalingError as error:
+            raise SystemExit(f"ERROR: {error}") from error
 
     if args.outFileNameData:
         hm.save_tabulated_values(args.outFileNameData, reference_point_label=args.refPointLabel,
