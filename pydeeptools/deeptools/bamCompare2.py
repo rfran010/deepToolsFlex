@@ -2,7 +2,7 @@ import argparse
 import signal
 import sys
 
-from deeptools import parserCommon
+from deeptools import parserCommon, signal_transform
 from deeptools.hp import r_bamcompare
 from deeptools.parserCommon import existingFile
 
@@ -14,8 +14,10 @@ def parseArguments():
     requiredArgs = getRequiredArgs()
     optionalArgs = getOptionalArgs()
     outputParser = parserCommon.output()
+    transformParser = argparse.ArgumentParser(add_help=False)
+    signal_transform.add_arguments(transformParser)
     parser = argparse.ArgumentParser(
-        parents=[requiredArgs, outputParser, optionalArgs,
+        parents=[requiredArgs, outputParser, optionalArgs, transformParser,
                  parentParser, normalizationParser, bamParser],
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description='This tool compares two BAM files based on the number of '
@@ -274,4 +276,6 @@ def main(args=None):
         args.region, # regions
         args.verbose, # verbose
         args.no_collapse, # collapse the ofile or not.
+        args.transform,
+        str(args.transform_pseudocount),
     )

@@ -46,6 +46,8 @@ pub fn r_bamcoverage(
     supregion: &str,
     verbose: bool,
     collapse: bool,
+    transform: &str,
+    transform_pseudocount: &str,
 ) -> PyResult<()> {
     let offsetv: Vec<i32> = _offset.extract(py).expect("Failed to retrieve offset");
 
@@ -303,6 +305,6 @@ pub fn r_bamcoverage(
         println!("Writing output to: {}", ofile);
     }
 
-    write_covfile(lines, ofile, ofiletype, chromsizes);
+    write_covfile(lines, ofile, ofiletype, chromsizes, transform, transform_pseudocount);
     Ok(())
 }

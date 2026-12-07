@@ -51,6 +51,19 @@ def test_bam_coverage_arguments():
         unlink(outfile)
 
 
+def test_bam_coverage_minmax_transform():
+    _, outfile = tempfile.mkstemp(suffix=".bg")
+    args = (
+        f"--bam {BAMFILE_B} -o {outfile} --outFileFormat bedgraph "
+        "--transform minmax"
+    ).split()
+    bam_cov.main(args)
+    with open(outfile) as handle:
+        values = [float(line.split()[3]) for line in handle]
+    assert values == [0.0, 50.0, 100.0]
+    unlink(outfile)
+
+
 def test_bam_coverage_extend():
     _, outfile = tempfile.mkstemp(suffix=".bg")
     #for fname in [BAMFILE_B, CRAMFILE_B]:

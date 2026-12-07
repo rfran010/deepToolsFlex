@@ -27,6 +27,7 @@
 
             --outFileName '$outFileName'
             --outFileFormat '$outFileFormat'
+            @TRANSFORM_OPTIONS@
 
             --binSize $binSize
 
@@ -76,6 +77,7 @@
             label="Bin size in bases"
             help="The genome will be divided into bins of the specified size. For each bin, the overlapping number of fragments (or reads) will be reported.
                 If only half a fragment overlaps then this fraction will be reported."/>
+        <expand macro="transform_options"/>
         <conditional name="scaling">
             <param name="method" type="select"
                 label="Method to use for scaling the largest sample to the smallest">

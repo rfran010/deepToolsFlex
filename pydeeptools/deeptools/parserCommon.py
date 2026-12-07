@@ -507,6 +507,9 @@ def heatmapperOutputArgs(args=None,
         type=int,
         default=200)
 
+    from deeptools import signal_transform
+    signal_transform.add_arguments(parser)
+
     return parser
 
 

@@ -14,6 +14,7 @@
 
             --outFileName '$outFileName'
             --outFileFormat '$outFileFormat'
+            @TRANSFORM_OPTIONS@
 
             --operation $comparison.comparison_select
 
@@ -78,6 +79,7 @@
         </param>
 
         <expand macro="region_limit_operation"/>
+        <expand macro="transform_options"/>
 
         <expand macro="advancedOpt_scaffold">
             <param argument="--binSize" type="integer" value="50" min="1"

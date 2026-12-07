@@ -1,6 +1,6 @@
 import argparse
 
-from deeptools import parserCommon, writeBedGraph_bam_and_bw
+from deeptools import parserCommon, signal_transform, writeBedGraph_bam_and_bw
 from deeptools.getRatio import getRatio
 from deeptools.parserCommon import existingFile
 
@@ -95,6 +95,7 @@ def parse_arguments(args=None):
                         help='Write out all bins (of size --binSize) '
                         'instead of merging neighbouring bins with equal values.',
                         action='store_true')
+    signal_transform.add_arguments(parser)
     return parser
 
 
@@ -144,4 +145,7 @@ def main(args=None):
         smoothLength=False,
         missingDataAsZero=not args.skipNonCoveredRegions,
         extendPairedEnds=False,
-        fixedStep=args.fixedStep)
+        fixedStep=args.fixedStep,
+        transform=args.transform,
+        transformPseudocount=args.transform_pseudocount,
+        transformScope=args.transform_scope)

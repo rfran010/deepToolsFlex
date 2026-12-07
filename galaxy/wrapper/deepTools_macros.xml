@@ -4,6 +4,26 @@
     <token name="@TOOL_VERSION@">4.1.0</token> <!-- x-release-please-version -->
     <token name="@VERSION_SUFFIX@">1</token>
     <token name="@GALAXY_VERSION@">23.2</token>
+    <token name="@TRANSFORM_OPTIONS@">
+        --transform '$transform'
+        --transform-pseudocount '$transformPseudocount'
+        --transform-scope '$transformScope'
+    </token>
+    <xml name="transform_options">
+        <param name="transform" type="select" label="Signal transformation">
+            <option value="none" selected="true">none</option>
+            <option value="log2">log2 magnitude</option>
+            <option value="log10">log10 magnitude</option>
+            <option value="zscore">z-score magnitude</option>
+            <option value="minmax">scale magnitude to 0-100</option>
+        </param>
+        <param name="transformPseudocount" type="text" value="auto"
+            label="Transform pseudocount" help="For log transforms: none, auto, or a non-negative number."/>
+        <param name="transformScope" type="select" label="Transformation scope">
+            <option value="local" selected="true">local (per sample)</option>
+            <option value="global">global (pooled samples)</option>
+        </param>
+    </xml>
     <xml name="requirements">
         <requirements>
             <requirement type="package" version="@TOOL_VERSION@">deeptools</requirement>

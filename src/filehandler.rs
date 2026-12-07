@@ -28,8 +28,82 @@ pub fn bam_ispaired(bam_ifile: &str) -> bool {
     return false;
 }
 
-pub fn write_covfile<LI>(lines: LI, ofile: &str, filetype: &str, chromsizes: HashMap<String, u32>)
+pub fn write_covfile<LI>(
+    lines: LI,
+    ofile: &str,
+    filetype: &str,
+    chromsizes: HashMap<String, u32>,
+    transform: &str,
+    transform_pseudocount: &str,
+)
 where
+    LI: Iterator<Item = (String, Value)>,
+{
+    if transform == "none" {
+        write_covfile_values(lines, ofile, filetype, chromsizes);
+        return;
+    }
+    let mut collected: Vec<(String, Value)> = lines.collect();
+    {
+        let finite: Vec<f32> = collected
+            .iter()
+            .map(|(_, value)| value.value)
+            .filter(|value| value.is_finite())
+            .collect();
+        if finite.iter().any(|value| *value < 0.0) && finite.iter().any(|value| *value > 0.0) {
+            eprintln!(
+                "WARNING: Signal '{}' contains both positive and negative values; transformations use their absolute magnitudes.",
+                ofile
+            );
+        }
+        let magnitudes: Vec<f32> = finite.iter().map(|value| value.abs()).collect();
+        let pseudocount = match transform_pseudocount {
+            "none" => 0.0,
+            "auto" => magnitudes
+                .iter()
+                .copied()
+                .filter(|value| *value > 0.0)
+                .reduce(f32::min)
+                .unwrap_or(0.0)
+                / 2.0,
+            value => value.parse::<f32>().unwrap_or_else(|error| {
+                panic!("Invalid transform pseudocount '{}': {}", value, error)
+            }),
+        };
+        let mean = if magnitudes.is_empty() {
+            f32::NAN
+        } else {
+            magnitudes.iter().sum::<f32>() / magnitudes.len() as f32
+        };
+        let std = if magnitudes.is_empty() {
+            f32::NAN
+        } else {
+            (magnitudes.iter().map(|value| (value - mean).powi(2)).sum::<f32>()
+                / magnitudes.len() as f32)
+                .sqrt()
+        };
+        let maximum = magnitudes.iter().copied().reduce(f32::max).unwrap_or(f32::NAN);
+        for (_, value) in collected.iter_mut() {
+            let magnitude = value.value.abs();
+            value.value = match transform {
+                "log2" => (magnitude + pseudocount).log2(),
+                "log10" => (magnitude + pseudocount).log10(),
+                "zscore" => if std == 0.0 { 0.0 } else { (magnitude - mean) / std },
+                "minmax" => if maximum == 0.0 { 0.0 } else { 100.0 * magnitude / maximum },
+                _ => panic!("Unknown signal transform: {}", transform),
+            };
+        }
+        collected.retain(|(_, value)| value.value.is_finite());
+    }
+    write_covfile_values(collected.into_iter(), ofile, filetype, chromsizes);
+}
+
+fn write_covfile_values<LI>(
+    lines: LI,
+    ofile: &str,
+    filetype: &str,
+    chromsizes: HashMap<String, u32>,
+) where
     LI: Iterator<Item = (String, Value)>,
 {
     if filetype == "bedgraph" {

@@ -13,6 +13,7 @@
             @THREADS@
             --matrixFile "$matrixFile"
             --outFileName "$outFileName"
+            @TRANSFORM_OPTIONS@
 
             #if $output.showOutputSettings == "yes"
                 --plotFileFormat '$output.outFileFormat'
@@ -52,6 +53,7 @@
     </command>
     <inputs>
         <expand macro="matrixFile" />
+        <expand macro="transform_options"/>
 
         <expand macro="input_graphic_output_settings">
             <expand macro="input_image_file_format" />

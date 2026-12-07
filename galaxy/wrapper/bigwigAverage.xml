@@ -15,6 +15,7 @@
             #end for
             --outFileName '$outFileName'
             --outFileFormat '$outFileFormat'
+            @TRANSFORM_OPTIONS@
 
             #if $region:
                 --region '$region'
@@ -35,6 +36,7 @@
             <option value="bedgraph">bedgraph</option>
         </param>
         <expand macro="region_limit_operation"/>
+        <expand macro="transform_options"/>
         <expand macro="advancedOpt_scaffold">
             <param argument="--binSize" type="integer" value="50" min="1"
                 label="Length, in bases, of the non-overlapping bins used for averaging the score over the regions length"

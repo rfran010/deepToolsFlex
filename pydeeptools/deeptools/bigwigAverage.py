@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from deeptools import parserCommon, writeBedGraph_bam_and_bw
+from deeptools import parserCommon, signal_transform, writeBedGraph_bam_and_bw
 from deeptools.parserCommon import existingFile
 
 debug = 0
@@ -34,6 +34,8 @@ def parse_arguments(args=None):
         type=existingFile,
         required=True,
     )
+
+    signal_transform.add_arguments(parser)
 
     parser.add_argument(
         "--scaleFactors",
@@ -142,4 +144,7 @@ def main(args=None):
         smoothLength=False,
         missingDataAsZero=not args.skipNonCoveredRegions,
         extendPairedEnds=False,
+        transform=args.transform,
+        transformPseudocount=args.transform_pseudocount,
+        transformScope=args.transform_scope,
     )

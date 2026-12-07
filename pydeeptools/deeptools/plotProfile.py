@@ -13,6 +13,7 @@ from deeptools import (
     heatmapper,
     matplotlib_defaults,  # noqa: F401
     parserCommon,
+    signal_transform,
 )
 from deeptools.computeMatrixOperations import filterHeatmapValues
 from deeptools.heatmapper_utilities import getProfileTicks, justify_text, plot_single
@@ -579,6 +580,10 @@ def main(args=None):
     args = process_args(args)
     hm = heatmapper.heatmapper()
     hm.read_matrix_file(args.matrixFile, numberOfProcessors=args.numberOfProcessors)
+
+    signal_transform.transform_matrix(
+        hm.matrix.matrix, hm.matrix.sample_boundaries, hm.matrix.sample_labels,
+        args.transform, args.transform_pseudocount, args.transform_scope)
 
     if hm.parameters['min threshold'] is not None or hm.parameters['max threshold'] is not None:
         filterHeatmapValues(hm, hm.parameters['min threshold'], hm.parameters['max threshold'])

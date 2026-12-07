@@ -2,7 +2,7 @@ import argparse
 import signal
 import sys
 
-from deeptools import parserCommon
+from deeptools import parserCommon, signal_transform
 from deeptools.hp import r_bamcoverage
 from deeptools.parserCommon import existingFile
 
@@ -14,9 +14,11 @@ def parseArguments():
     requiredArgs = get_required_args()
     optionalArgs = get_optional_args()
     outputParser = parserCommon.output()
+    transformParser = argparse.ArgumentParser(add_help=False)
+    signal_transform.add_arguments(transformParser)
     parser = \
         argparse.ArgumentParser(
-            parents=[requiredArgs, outputParser, optionalArgs,
+            parents=[requiredArgs, outputParser, optionalArgs, transformParser,
                      parentParser, normalizationParser, bamParser],
             formatter_class=argparse.ArgumentDefaultsHelpFormatter,
             description='This tool takes an alignment of reads or fragments '
@@ -202,4 +204,6 @@ def main(args=None):
         args.region, # regions
         args.verbose, # verbose
         args.no_collapse,
+        args.transform,
+        str(args.transform_pseudocount),
     )
