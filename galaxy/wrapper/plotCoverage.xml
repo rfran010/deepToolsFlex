@@ -75,7 +75,7 @@
             <when value="yes">
                 <param argument="--outCoverageMetrics" type="boolean" label="Save per-threshold coverage metrics?"/>
                 <repeat name="thresholds" title="Coverage Thresholds">
-                    <param argument="--coverageThreshold" type="integer" min="0" label="Coverage Threshold" value="0"/>
+                    <param name="coverageThreshold" argument="--coverageThresholds" type="integer" min="0" label="Coverage Threshold" value="0"/>
                 </repeat>
             </when>
         </conditional>

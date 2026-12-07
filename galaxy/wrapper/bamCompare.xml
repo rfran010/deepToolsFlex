@@ -70,8 +70,8 @@
 ]]>
     </command>
     <inputs>
-        <param argument="--bamFile1" format="bam,cram" type="data" label="First BAM/CRAM file (e.g. treated sample)"/>
-        <param argument="--bamFile2" format="bam,cram" type="data" label="Second BAM/CRAM file (e.g. control sample)"/>
+        <param name="bamFile1" argument="--bamfile1" format="bam,cram" type="data" label="First BAM/CRAM file (e.g. treated sample)"/>
+        <param name="bamFile2" argument="--bamfile2" format="bam,cram" type="data" label="Second BAM/CRAM file (e.g. control sample)"/>
         <param argument="--binSize" type="integer" value="50" min="1"
             label="Bin size in bases"
             help="The genome will be divided into bins of the specified size. For each bin, the overlapping number of fragments (or reads) will be reported.
