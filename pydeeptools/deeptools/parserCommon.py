@@ -4,6 +4,8 @@ import os
 from importlib.metadata import version
 from pathlib import Path
 
+from deeptools import range_scaling
+
 
 def check_float_0_1(value):
     v = float(value)
@@ -878,6 +880,8 @@ def heatmapperOptionalArgs(mode=['heatmap', 'profile'][0]):
                           help='Maximum value for the Y-axis. Multiple values, separated by '
                                'spaces can be set for each profile. If the number of yMin values is smaller than'
                                'the number of plots, the values are recycled.')
+
+    range_scaling.add_arguments(optional)
 
     optional.add_argument('--legendLocation',
                           default='best',

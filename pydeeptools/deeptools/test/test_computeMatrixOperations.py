@@ -26,6 +26,21 @@ def getHeader(fp):
 class TestComputeMatrixOperations:
     root = os.path.dirname(os.path.abspath(__file__)) + "/test_data/"
     matrix = root + "computeMatrixOperations.mat.gz"
+
+    def test_sample_metadata_infers_legacy_strand_parents(self):
+        kinds, parents = cmo._sample_metadata(
+            {"sample_kinds": ["sense", "antisense", "sense", "antisense"]}, 4)
+        assert kinds == ["sense", "antisense", "sense", "antisense"]
+        assert parents == [0, 0, 1, 1]
+
+    def test_sample_metadata_normalises_subset_parent_ids(self):
+        params = {
+            "sample_kinds": ["sense", "antisense", "sense", "antisense"],
+            "sample_parent_indices": [0, 0, 1, 1],
+        }
+        cmo._subset_sample_metadata(params, 4, [3, 2])
+        assert params["sample_kinds"] == ["antisense", "sense"]
+        assert params["sample_parent_indices"] == [0, 0]
     bed = root + "computeMatrixOperations.bed"
     rbindMatrix1 = root + "somegenes.txt.gz"
     rbindMatrix2 = root + "othergenes.txt.gz"
@@ -42,6 +57,8 @@ class TestComputeMatrixOperations:
         cmo.main(args)
         f = gzip.GzipFile(oname)
         d = getHeader(f)  # Skip the header, which can be in a different order
+        assert d.pop("sample_kinds") == ["unstranded"] * 4
+        assert d.pop("sample_parent_indices") == [0, 1, 2, 3]
         h = hashlib.md5(f.read()).hexdigest()
         f.close()
         assert d == dCorrect
@@ -145,6 +162,8 @@ class TestComputeMatrixOperations:
         cmo.main(args)
         f = gzip.GzipFile(oname)
         d = getHeader(f)  # Skip the header, which can be in a different order
+        assert d.pop("sample_kinds") == ["unstranded"] * 16
+        assert d.pop("sample_parent_indices") == list(range(16))
         h = hashlib.md5(f.read()).hexdigest()
         f.close()
         assert d == dCorrect

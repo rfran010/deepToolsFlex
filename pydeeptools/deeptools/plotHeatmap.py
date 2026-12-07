@@ -17,6 +17,7 @@ from deeptools import (
     heatmapper,
     matplotlib_defaults,  # noqa: F401
     parserCommon,
+    range_scaling,
     signal_transform,
 )
 from deeptools.computeMatrixOperations import filterHeatmapValues
@@ -240,20 +241,13 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
 
     return grids
 
-def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, wspace, hspace, colorbar_position, label_rotation=45.0, classic_view=False, label_truncator=None):
+def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType, plot_type, yAxisLabel, color_list, yMin, yMax, label_rotation=45.0, classic_view=False, label_truncator=None, scale_groups=None):
     """
-    A function to add profile plots to the given figure, possibly in a custom grid subplot which mimics a tight layout (if wspace and hspace are not None)
+    Add profile plots to the summary row.
     """
     if label_truncator is None:
         label_truncator = LabelTruncator(hm.matrix, 'never', 4, 4, perGroup)
-    if wspace is not None and hspace is not None:
-        if colorbar_position == 'side':
-            gridsSub = gridspec.GridSpecFromSubplotSpec(1, iterNum, subplot_spec=grids[0, :-1], wspace=wspace, hspace=hspace)
-        else:
-            gridsSub = gridspec.GridSpecFromSubplotSpec(1, iterNum, subplot_spec=grids[0, :], wspace=wspace, hspace=hspace)
     ax_list = []
-    globalYmin = np.inf
-    globalYmax = -np.inf
     for sample_id in range(iterNum):
         if perGroup:
             title = hm.matrix.group_labels[sample_id]
@@ -270,13 +264,7 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
         if not classic_view and label_truncator.mode == 'never':
             title = justify_text(title, 15)
 
-        if sample_id > 0 and len(yMin) == 1 and len(yMax) == 1:
-            ax_profile = fig.add_subplot(grids[0, sample_id])
-        else:
-            if wspace is not None and hspace is not None:
-                ax_profile = fig.add_subplot(gridsSub[0, sample_id])
-            else:
-                ax_profile = fig.add_subplot(grids[0, sample_id])
+        ax_profile = fig.add_subplot(grids[0, sample_id])
 
         if classic_view:
             ax_profile.set_title(title)
@@ -306,9 +294,6 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
                         line_label,
                         plot_type=plot_type)
 
-        if sample_id > 0 and len(yMin) == 1 and len(yMax) == 1:
-            plt.setp(ax_profile.get_yticklabels(), visible=False)
-
         if sample_id == 0 and yAxisLabel != '':
             ax_profile.set_ylabel(yAxisLabel)
         xticks, xtickslabel = hm.getTicks(tickIdx)
@@ -328,24 +313,28 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
         ticks[0].label1.set_horizontalalignment('left' if classic_view else 'center')
         ticks[-1].label1.set_horizontalalignment('right' if classic_view else 'center')
 
-        globalYmin = min(float(globalYmin), ax_profile.get_ylim()[0])
-        globalYmax = max(globalYmax, ax_profile.get_ylim()[1])
-
+    yMin, yMax = range_scaling.resolve_axis_ranges(
+        [axis.get_ylim() for axis in ax_list], scale_groups, yMin, yMax)
     # It turns out that set_ylim only takes float64s
     for sample_id, subplot in enumerate(ax_list):
         localYMin = yMin[sample_id % len(yMin)]
         localYMax = yMax[sample_id % len(yMax)]
-        lims = [globalYmin, globalYmax]
-        if localYMin:
-            if localYMax:
+        lims = list(subplot.get_ylim())
+        if localYMin is not None:
+            if localYMax is not None:
                 lims = (float(localYMin), float(localYMax))
             else:
                 lims = (float(localYMin), lims[1])
-        elif localYMax:
+        elif localYMax is not None:
             lims = (lims[0], float(localYMax))
         if lims[0] >= lims[1]:
             lims = (lims[0], lims[0] + 1)
         subplot.set_ylim(lims)
+
+    for sample_id, subplot in enumerate(ax_list):
+        visible = sample_id == 0 or not np.allclose(
+            subplot.get_ylim(), ax_list[sample_id - 1].get_ylim())
+        plt.setp(subplot.get_yticklabels(), visible=visible)
 
     return ax_list
 
@@ -371,7 +360,10 @@ def plotMatrix(hm, outFileName,
                dpi=200,
                interpolation_method='auto',
                classic_view=False,
-               truncate_labels='always'):
+               truncate_labels='always', scale_groups=None,
+               scale_strands='together', scale_local='none',
+               scale_min=None, scale_max=None, scale_min_sense=None,
+               scale_max_sense=None, scale_min_anti=None, scale_max_anti=None):
 
     if colorMapDict is None:
         colorMapDict = {'colorMap': ['binary'], 'missingDataColor': 'black', 'alpha': 1.0}
@@ -383,61 +375,32 @@ def plotMatrix(hm, outFileName,
     hm.startLabel = startLabel
     hm.endLabel = endLabel
 
-    matrix_flatten = None
-    if zMin is None:
-        matrix_flatten = hm.matrix.flatten()
-        # try to avoid outliers by using np.percentile
-        zMin = np.percentile(matrix_flatten, 1.0)
-        if np.isnan(zMin):
-            zMin = [None]
-        else:
-            zMin = [zMin]  # convert to list to support multiple entries
-    elif 'auto' in zMin:
-        matrix_flatten = hm.matrix.flatten()
-        auto_min = np.percentile(matrix_flatten, 1.0)
-        if np.isnan(auto_min):
-            auto_min = None
-        new_mins = [float(x) if x != 'auto' else auto_min for x in zMin]
-        zMin = new_mins
-    else:
-        new_mins = [float(x) for x in zMin]
-        zMin = new_mins
-
-    if zMax is None:
-        if matrix_flatten is None:
-            matrix_flatten = hm.matrix.flatten()
-        # try to avoid outliers by using np.percentile
-        zMax = np.percentile(matrix_flatten, 98.0)
-        if np.isnan(zMax) or zMax <= zMin[0]:
-            zMax = [None]
-        else:
-            zMax = [zMax]
-    elif 'auto' in zMax:
-        matrix_flatten = hm.matrix.flatten()
-        auto_max = np.percentile(matrix_flatten, 98.0)
-        if np.isnan(auto_max):
-            auto_max = None
-        new_maxs = [float(x) if x != 'auto' else auto_max for x in zMax]
-        zMax = new_maxs
-    else:
-        new_maxs = [float(x) for x in zMax]
-        zMax = new_maxs
-    if (len(zMin) > 1) & (len(zMax) > 1):
-        for index, value in enumerate(zMax):
-            if value <= zMin[index]:
-                sys.stderr.write(f"Warnirng: In bigwig {index + 1}, the given zmin ({zMin[index]}) is larger than "
-                                 f"or equal to the given zmax ({value}). Thus, it has been set "
-                                 "to None. \n")
-                zMin[index] = None
-
-    if yMin is None:
-        yMin = [None]
-    if yMax is None:
-        yMax = [None]
-    if not isinstance(yMin, list):
-        yMin = [yMin]
-    if not isinstance(yMax, list):
-        yMax = [yMax]
+    panel_count = hm.matrix.get_num_groups() if perGroup else hm.matrix.get_num_samples()
+    scale_strands = range_scaling.effective_strand_mode(perGroup, scale_strands)
+    heat_groups = range_scaling.panel_groups(
+        hm.matrix, hm.parameters, perGroup, scale_groups, scale_strands, scale_local, 'heat')
+    plot_groups = range_scaling.panel_groups(
+        hm.matrix, hm.parameters, perGroup, scale_groups, scale_strands, scale_local, 'plot')
+    z_specs = range_scaling.endpoint_specs(
+        hm.parameters, panel_count, perGroup, zMin, zMax, scale_min, scale_max,
+        scale_min_sense, scale_max_sense, scale_min_anti, scale_max_anti)
+    yMin, yMax = range_scaling.endpoint_specs(
+        hm.parameters, panel_count, perGroup, yMin, yMax, scale_min, scale_max,
+        scale_min_sense, scale_max_sense, scale_min_anti, scale_max_anti)
+    panel_values = [None] * panel_count
+    automatic = range_scaling.automatic_groups(heat_groups, *z_specs)
+    if automatic:
+        for panel in range(panel_count):
+            if heat_groups[panel] not in automatic:
+                continue
+            matrices = []
+            other_count = hm.matrix.get_num_samples() if perGroup else hm.matrix.get_num_groups()
+            for other in range(other_count):
+                row, col = (panel, other) if perGroup else (other, panel)
+                matrices.append(hm.matrix.get_matrix(row, col)['matrix'])
+            panel_values[panel] = np.ma.concatenate(
+                [np.ma.asarray(x).ravel() for x in matrices])
+    zMin, zMax = range_scaling.resolve_ranges(panel_values, heat_groups, *z_specs)
 
     plt.rcParams['font.size'] = matplotlib.rcParams['font.size']
 
@@ -468,7 +431,7 @@ def plotMatrix(hm, outFileName,
                 'my_cmap', color_list.replace(' ', '').split(","), N=colorMapDict['colorNumber']))
             cmap[-1] = cmap[-1].with_extremes(bad=colorMapDict['missingDataColor'])
 
-    if len(cmap) > 1 or len(zMin) > 1 or len(zMax) > 1:
+    if len(cmap) > 1 or range_scaling.has_distinct_scales(zMin, zMax):
         # position color bar below heatmap when more than one
         # heatmap color is given
         colorbar_position = 'below'
@@ -566,8 +529,9 @@ def plotMatrix(hm, outFileName,
             iterNum2 = numgroups
         ax_list = addProfilePlot(
             hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType,
-            plot_type, yAxisLabel, color_list, yMin, yMax, None, None,
-            colorbar_position, label_rotation, classic_view, label_truncator)
+            plot_type, yAxisLabel, color_list, yMin, yMax,
+            label_rotation, classic_view, label_truncator,
+            plot_groups)
 
         if classic_view:
             if legend_location != 'none':
@@ -639,8 +603,8 @@ def plotMatrix(hm, outFileName,
             # highlighted. Usually, a significant amount of pixels are equal or above the zmax and
             # the default behaviour produces images full of large highlighted dots.
             # If interpolation='nearest' is used, this has no effect
-            sub_matrix['matrix'] = np.clip(sub_matrix['matrix'], zMin[zmin_idx], zMax[zmax_idx])
-            img = ax.imshow(sub_matrix['matrix'],
+            display_matrix = np.clip(sub_matrix['matrix'], zMin[zmin_idx], zMax[zmax_idx])
+            img = ax.imshow(display_matrix,
                             aspect='auto',
                             interpolation=interpolation_method,
                             origin='upper',
@@ -875,27 +839,39 @@ def main(args=None):
                      'alpha': args.alpha,
                      'colors': args.colors}
 
-    plotMatrix(hm,
-               args.outFileName,
-               colormap_dict, args.plotTitle,
-               args.xAxisLabel, args.yAxisLabel, args.regionsLabel,
-               args.zMin, args.zMax,
-               args.yMin, args.yMax,
-               args.averageTypeSummaryPlot,
-               args.refPointLabel,
-               args.startLabel,
-               args.endLabel,
-               args.heatmapHeight,
-               args.heatmapWidth,
-               args.perGroup,
-               args.whatToShow,
-               linesAtTickMarks=args.linesAtTickMarks,
-               plot_type=args.plotType,
-               image_format=args.plotFileFormat,
-               legend_location=args.legendLocation,
-               box_around_heatmaps=args.boxAroundHeatmaps,
-               label_rotation=label_rotation,
-               dpi=args.dpi,
-               interpolation_method=args.interpolationMethod,
-               classic_view=args.classic_view,
-               truncate_labels=args.truncate_labels)
+    try:
+        plotMatrix(hm,
+                   args.outFileName,
+                   colormap_dict, args.plotTitle,
+                   args.xAxisLabel, args.yAxisLabel, args.regionsLabel,
+                   args.zMin, args.zMax,
+                   args.yMin, args.yMax,
+                   args.averageTypeSummaryPlot,
+                   args.refPointLabel,
+                   args.startLabel,
+                   args.endLabel,
+                   args.heatmapHeight,
+                   args.heatmapWidth,
+                   args.perGroup,
+                   args.whatToShow,
+                   linesAtTickMarks=args.linesAtTickMarks,
+                   plot_type=args.plotType,
+                   image_format=args.plotFileFormat,
+                   legend_location=args.legendLocation,
+                   box_around_heatmaps=args.boxAroundHeatmaps,
+                   label_rotation=label_rotation,
+                   dpi=args.dpi,
+                   interpolation_method=args.interpolationMethod,
+                   classic_view=args.classic_view,
+                   truncate_labels=args.truncate_labels,
+                   scale_groups=args.scaleGroups,
+                   scale_strands=args.scaleStrands,
+                   scale_local=args.scaleLocal,
+                   scale_min=args.scaleMin,
+                   scale_max=args.scaleMax,
+                   scale_min_sense=args.scaleMinSense,
+                   scale_max_sense=args.scaleMaxSense,
+                   scale_min_anti=args.scaleMinAnti,
+                   scale_max_anti=args.scaleMaxAnti)
+    except (range_scaling.RangeScalingError, argparse.ArgumentTypeError) as error:
+        raise SystemExit(f"ERROR: {error}") from error

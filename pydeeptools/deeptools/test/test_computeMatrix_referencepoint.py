@@ -17,6 +17,7 @@ ADDITIONAL_SIGNAL_METADATA = {
     "antisense_negated",
     "replicate_summary",
     "sample_kinds",
+    "sample_parent_indices",
     "strand_summary",
     "transform",
     "transform_pseudocount",

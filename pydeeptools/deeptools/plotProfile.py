@@ -13,6 +13,7 @@ from deeptools import (
     heatmapper,
     matplotlib_defaults,  # noqa: F401
     parserCommon,
+    range_scaling,
     signal_transform,
 )
 from deeptools.computeMatrixOperations import filterHeatmapValues
@@ -69,14 +70,6 @@ def process_args(args=None):
     if args.yMax == ['']:
         args.yMax = [None]
 
-    # Convert to floats
-    if args.yMin != [None]:
-        foo = [float(x) for x in args.yMin]
-        args.yMin = foo
-    if args.yMax != [None]:
-        foo = [float(x) for x in args.yMax]
-        args.yMax = foo
-
     if args.plotHeight < 0.5:
         args.plotHeight = 0.5
     elif args.plotHeight > 100:
@@ -109,7 +102,10 @@ class Profile:
                  legend_location='upper-right',
                  plots_per_row=8,
                  label_rotation=45,
-                 dpi=200, classic_view=False, truncate_labels='always'):
+                 dpi=200, classic_view=False, truncate_labels='always',
+                 scale_groups=None, scale_strands='together', scale_local='none',
+                 scale_min=None, scale_max=None, scale_min_sense=None,
+                 scale_max_sense=None, scale_min_anti=None, scale_max_anti=None):
         """
         Using the hm matrix, makes a line plot
         either per group or per sample
@@ -161,6 +157,15 @@ class Profile:
         self.dpi = dpi
         self.classic_view = classic_view
         self.truncate_labels = truncate_labels
+        self.scale_groups = scale_groups
+        self.scale_strands = range_scaling.effective_strand_mode(per_group, scale_strands)
+        self.scale_local = scale_local
+        self.scale_min = scale_min
+        self.scale_max = scale_max
+        self.scale_min_sense = scale_min_sense
+        self.scale_max_sense = scale_max_sense
+        self.scale_min_anti = scale_min_anti
+        self.scale_max_anti = scale_max_anti
         self.label_truncator = LabelTruncator(hm.matrix, truncate_labels, plot_width, plot_height, per_group)
 
         # Honor reference point labels from computeMatrix
@@ -200,6 +205,38 @@ class Profile:
         if not isinstance(self.end_label, list):
             self.end_label = [self.end_label] * nSamples
 
+    def scale_group_keys(self, component):
+        return range_scaling.panel_groups(
+            self.hm.matrix, self.hm.parameters, self.per_group,
+            self.scale_groups, self.scale_strands, self.scale_local, component)
+
+    def ranges(self, component, values=None, axis_limits=None, percentiles=(1.0, 98.0),
+               groups=None, specs=None):
+        groups = groups or self.scale_group_keys(component)
+        specs = specs or range_scaling.endpoint_specs(
+            self.hm.parameters, self.numplots, self.per_group,
+            self.y_min, self.y_max, self.scale_min, self.scale_max,
+            self.scale_min_sense, self.scale_max_sense,
+            self.scale_min_anti, self.scale_max_anti)
+        if axis_limits is not None:
+            return range_scaling.resolve_axis_ranges(axis_limits, groups, *specs)
+        return range_scaling.resolve_ranges(values, groups, *specs, *percentiles)
+
+    def matrix_panel_values(self, groups, specs):
+        """Collect values only for panels needed by automatic ranges."""
+        needed = range_scaling.automatic_groups(groups, *specs)
+        panel_values = [None] * self.numplots
+        for plot in range(self.numplots):
+            if groups[plot] not in needed:
+                continue
+            chunks = []
+            for data_idx in range(self.numlines):
+                row, col = ((plot, data_idx) if self.per_group else (data_idx, plot))
+                chunks.append(self.hm.matrix.get_matrix(row, col)['matrix'])
+            panel_values[plot] = np.ma.concatenate(
+                [np.ma.asarray(x).ravel() for x in chunks])
+        return panel_values
+
     def format_title(self, label, index):
         role = 'region' if self.per_group else 'sample'
         if not self.classic_view and self.truncate_labels != 'smart':
@@ -235,12 +272,23 @@ class Profile:
         cmap = cm.coolwarm
         cmap.set_bad('black')
 
+        specs = range_scaling.endpoint_specs(
+            self.hm.parameters, self.numplots, self.per_group,
+            self.y_min, self.y_max, self.scale_min, self.scale_max,
+            self.scale_min_sense, self.scale_max_sense,
+            self.scale_min_anti, self.scale_max_anti)
+        groups = self.scale_group_keys('plot')
+        panel_values = self.matrix_panel_values(groups, specs)
+        self.y_min, self.y_max = self.ranges(
+            'plot', axis_limits=[
+                range_scaling.natural_limits(x) if x is not None else (None, None)
+                for x in panel_values], groups=groups, specs=specs)
 
         for plot in range(self.numplots):
             col = plot % self.plots_per_row
             row = int(plot / float(self.plots_per_row))
-            localYMin = None
-            localYMax = None
+            localYMin = self.y_min[plot]
+            localYMax = self.y_max[plot]
 
             # split the ax to make room for the colorbar and for each of the
             # groups
@@ -278,10 +326,6 @@ class Profile:
                 vmin = min(vmin, _vmin)
                 vmax = max(vmax, _vmax)
 
-                if localYMin is None or self.y_min[col % len(self.y_min)] < localYMin:
-                    localYMin = self.y_min[col % len(self.y_min)]
-                if localYMax is None or self.y_max[col % len(self.y_max)] > localYMax:
-                    localYMax = self.y_max[col % len(self.y_max)]
             self.fig.delaxes(ax)
 
             # iterate again after having computed the vmin and vmax
@@ -359,24 +403,16 @@ class Profile:
         if self.color_list is not None:  # check the length to be equal to the numebr of plots otherwise multiply it!
             cmap = self.color_list
         if len(cmap) < self.numplots:
-            all_colors = cmap
-            for i in range(ceil(self.numplots / len(cmap))):
-                cmap.extend(all_colors)
-        matrix_flatten = None
-        if self.y_min == [None]:
-            matrix_flatten = self.hm.matrix.flatten()
-            # try to avoid outliers by using np.percentile
-            self.y_min = [np.percentile(matrix_flatten, 1.0)]
-            if np.isnan(self.y_min[0]):
-                self.y_min = [None]
-
-        if self.y_max == [None]:
-            if matrix_flatten is None:
-                matrix_flatten = self.hm.matrix.flatten()
-            # try to avoid outliers by using np.percentile
-            self.y_max = [np.percentile(matrix_flatten, 98.0)]
-            if np.isnan(self.y_max[0]):
-                self.y_max = [None]
+            cmap = (cmap * ceil(self.numplots / len(cmap)))[:self.numplots]
+        specs = range_scaling.endpoint_specs(
+            self.hm.parameters, self.numplots, self.per_group,
+            self.y_min, self.y_max, self.scale_min, self.scale_max,
+            self.scale_min_sense, self.scale_max_sense,
+            self.scale_min_anti, self.scale_max_anti)
+        groups = self.scale_group_keys('heat')
+        panel_values = self.matrix_panel_values(groups, specs)
+        self.y_min, self.y_max = self.ranges(
+            'heat', values=panel_values, groups=groups, specs=specs)
 
         ax_list = []
         # turn off y ticks
@@ -384,8 +420,8 @@ class Profile:
             labels = []
             col = plot % self.plots_per_row
             row = int(plot / float(self.plots_per_row))
-            localYMin = None
-            localYMax = None
+            localYMin = self.y_min[plot]
+            localYMax = self.y_max[plot]
 
             # split the ax to make room for the colorbar
             sub_grid = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=self.grids[row, col],
@@ -414,11 +450,6 @@ class Profile:
                     row, col = plot, data_idx
                 else:
                     row, col = data_idx, plot
-                if localYMin is None or self.y_min[col % len(self.y_min)] < localYMin:
-                    localYMin = self.y_min[col % len(self.y_min)]
-                if localYMax is None or self.y_max[col % len(self.y_max)] > localYMax:
-                    localYMax = self.y_max[col % len(self.y_max)]
-
                 sub_matrix = self.hm.matrix.get_matrix(row, col)
 
                 if self.per_group:
@@ -499,27 +530,16 @@ class Profile:
                          "for example #eeff22")
         first = True
         ax_list = []
-        globalYmin = np.inf
-        globalYmax = -np.inf
         for plot in range(self.numplots):
-            localYMin = None
-            localYMax = None
             col = plot % self.plots_per_row
             row = int(plot / float(self.plots_per_row))
-            if (row == 0 and col == 0) or len(self.y_min) > 1 or len(self.y_max) > 1:
-                ax = self.fig.add_subplot(self.grids[row, col])
-            else:
-                ax = self.fig.add_subplot(self.grids[row, col])
+            ax = self.fig.add_subplot(self.grids[row, col])
 
             if self.per_group:
                 title = self.format_title(self.hm.matrix.group_labels[plot], plot)
-                if row != 0 and len(self.y_min) == 1 and len(self.y_max) == 1:
-                    plt.setp(ax.get_yticklabels(), visible=False)
                 tickIdx = plot % self.hm.matrix.get_num_samples()
             else:
                 title = self.format_title(self.hm.matrix.sample_labels[plot], plot)
-                if col != 0 and len(self.y_min) == 1 and len(self.y_max) == 1:
-                    plt.setp(ax.get_yticklabels(), visible=False)
                 tickIdx = plot
 
             ax.set_title(title)
@@ -528,11 +548,6 @@ class Profile:
                     _row, _col = plot, data_idx
                 else:
                     _row, _col = data_idx, plot
-                if localYMin is None or self.y_min[col % len(self.y_min)] < localYMin:
-                    localYMin = self.y_min[col % len(self.y_min)]
-                if localYMax is None or self.y_max[col % len(self.y_max)] > localYMax:
-                    localYMax = self.y_max[col % len(self.y_max)]
-
                 sub_matrix = self.hm.matrix.get_matrix(_row, _col)
 
                 if self.per_group:
@@ -550,13 +565,6 @@ class Profile:
                             self.color_list[coloridx],
                             label,
                             plot_type=self.plot_type)
-            globalYmin = min(float(globalYmin), ax.get_ylim()[0])
-            globalYmax = max(globalYmax, ax.get_ylim()[1])
-
-            # Exclude ticks from all but one subplot by default
-            if col > 0 and len(self.y_min) == 1 and len(self.y_max) == 1:
-                plt.setp(ax.get_yticklabels(), visible=False)
-
             totalWidth = sub_matrix['matrix'].shape[1]
             xticks, xtickslabel = self.getTicks(tickIdx)
             if np.ceil(max(xticks)) != float(totalWidth - 1):
@@ -590,11 +598,13 @@ class Profile:
                                bbox_to_anchor=(0.5, -0.18), ncol=1, frameon=False, prop={'size': 7})
 
 
+        self.y_min, self.y_max = self.ranges(
+            'plot', axis_limits=[axis.get_ylim() for axis in ax_list])
         # It turns out that set_ylim only takes float64s
         for sample_id, subplot in enumerate(ax_list):
             localYMin = self.y_min[sample_id % len(self.y_min)]
             localYMax = self.y_max[sample_id % len(self.y_max)]
-            lims = [globalYmin, globalYmax]
+            lims = list(subplot.get_ylim())
             if localYMin is not None:
                 if localYMax is not None:
                     lims = (float(localYMin), float(localYMax))
@@ -605,6 +615,13 @@ class Profile:
             if lims[0] >= lims[1]:
                 lims = (lims[0], lims[0] + 1)
             subplot.set_ylim(lims)
+
+        for sample_id, subplot in enumerate(ax_list):
+            first_column = sample_id % self.plots_per_row == 0
+            same_as_previous = sample_id > 0 and np.allclose(
+                subplot.get_ylim(), ax_list[sample_id - 1].get_ylim())
+            plt.setp(subplot.get_yticklabels(),
+                     visible=first_column or not same_as_previous)
 
         if self.classic_view:
             plt.subplots_adjust(wspace=0.05, hspace=0.3)
@@ -680,11 +697,23 @@ def main(args=None):
                    label_rotation=args.label_rotation,
                    dpi=args.dpi,
                    classic_view=args.classic_view,
-                   truncate_labels=args.truncate_labels)
+                   truncate_labels=args.truncate_labels,
+                   scale_groups=args.scaleGroups,
+                   scale_strands=args.scaleStrands,
+                   scale_local=args.scaleLocal,
+                   scale_min=args.scaleMin,
+                   scale_max=args.scaleMax,
+                   scale_min_sense=args.scaleMinSense,
+                   scale_max_sense=args.scaleMaxSense,
+                   scale_min_anti=args.scaleMinAnti,
+                   scale_max_anti=args.scaleMaxAnti)
 
-    if args.plotType == 'heatmap':
-        prof.plot_heatmap()
-    elif args.plotType == 'overlapped_lines':
-        prof.plot_hexbin()
-    else:
-        prof.plot_profile()
+    try:
+        if args.plotType == 'heatmap':
+            prof.plot_heatmap()
+        elif args.plotType == 'overlapped_lines':
+            prof.plot_hexbin()
+        else:
+            prof.plot_profile()
+    except (range_scaling.RangeScalingError, argparse.ArgumentTypeError) as error:
+        raise SystemExit(f"ERROR: {error}") from error

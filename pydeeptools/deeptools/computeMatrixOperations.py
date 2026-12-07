@@ -381,6 +381,53 @@ def getSampleBounds(args, matrix):
         return o
 
 
+def _normalise_parent_indices(parents):
+    mapping = {}
+    result = []
+    for parent in parents:
+        if parent not in mapping:
+            mapping[parent] = len(mapping)
+        result.append(mapping[parent])
+    return result
+
+
+def _sample_metadata(parameters, sample_count):
+    """Return exact-length sample kind and biological-parent metadata."""
+    kinds = parameters.get("sample_kinds") or []
+    if len(kinds) != sample_count:
+        kinds = ["unstranded"] * sample_count
+    else:
+        kinds = [str(kind).lower() for kind in kinds]
+
+    parents = parameters.get("sample_parent_indices") or []
+    if len(parents) == sample_count:
+        return kinds, _normalise_parent_indices(parents)
+
+    sense_count = kinds.count("sense")
+    anti_count = kinds.count("antisense")
+    if sense_count == anti_count and sense_count + anti_count == sample_count and sense_count:
+        occurrences = {"sense": 0, "antisense": 0}
+        parents = []
+        for kind in kinds:
+            parents.append(occurrences[kind])
+            occurrences[kind] += 1
+        return kinds, parents
+    return kinds, list(range(sample_count))
+
+
+def _set_sample_metadata(parameters, kinds, parents):
+    parameters["sample_kinds"] = list(kinds)
+    parameters["sample_parent_indices"] = _normalise_parent_indices(parents)
+
+
+def _subset_sample_metadata(parameters, sample_count, selected_indices):
+    kinds, parents = _sample_metadata(parameters, sample_count)
+    _set_sample_metadata(
+        parameters,
+        [kinds[index] for index in selected_indices],
+        [parents[index] for index in selected_indices])
+
+
 def subsetRegions(hm, bounds):
     out = []
     for x in bounds:
@@ -534,6 +581,9 @@ def cbindMatrices(hm, args):
 
     # Make a dict of region name:row associations
     hm.read_matrix_file(args.matrixFile[0])
+    first_count = len(hm.parameters['sample_labels'])
+    kinds, parents = _sample_metadata(hm.parameters, first_count)
+    _set_sample_metadata(hm.parameters, kinds, parents)
     d = {x: {} for x in hm.parameters["group_labels"]}
     for idx, group in enumerate(hm.parameters["group_labels"]):
         s = hm.parameters["group_boundaries"][idx]
@@ -544,6 +594,12 @@ def cbindMatrices(hm, args):
     # Iterate through the other matrices
     for idx in range(1, len(args.matrixFile)):
         hm2.read_matrix_file(args.matrixFile[idx])
+        second_count = len(hm2.parameters['sample_labels'])
+        kinds2, parents2 = _sample_metadata(hm2.parameters, second_count)
+        parent_offset = max(hm.parameters['sample_parent_indices'], default=-1) + 1
+        hm.parameters['sample_kinds'].extend(kinds2)
+        hm.parameters['sample_parent_indices'].extend(
+            [parent + parent_offset for parent in parents2])
         # Add the sample labels
         hm.parameters['sample_labels'].extend(hm2.parameters['sample_labels'])
         # Add the sample boundaries
@@ -810,6 +866,11 @@ def main(args=None):
     elif args.command == 'dataRange':
         printDataRange(hm)
     elif args.command == 'subset':
+        original_labels = list(hm.matrix.sample_labels)
+        if args.samples is None:
+            selected_sample_indices = list(range(len(original_labels)))
+        else:
+            selected_sample_indices = [original_labels.index(sample) for sample in args.samples]
         sIdx = getSampleBounds(args, hm)
         gIdx, gBounds = getGroupBounds(args, hm)
 
@@ -824,12 +885,10 @@ def main(args=None):
         hm.matrix.sample_boundaries = hm.matrix.sample_boundaries[0:len(args.samples) + 1]
         hm.matrix.group_boundaries = gBounds.tolist()
         # special params
-        keepIdx = set()
-        for _, sample in enumerate(hm.matrix.sample_labels):
-            if sample in args.samples:
-                keepIdx.add(_)
         for param in hm.special_params:
-            hm.parameters[param] = [v for k, v in enumerate(hm.parameters[param]) if k in keepIdx]
+            hm.parameters[param] = [hm.parameters[param][index] for index in selected_sample_indices]
+        _subset_sample_metadata(
+            hm.parameters, len(original_labels), selected_sample_indices)
         # labels
         hm.matrix.sample_labels = args.samples
         if args.groups is None:

@@ -1750,6 +1750,7 @@ pub struct Scalingregions {
     pub startlabel: String,
     pub endlabel: String,
     pub sample_kinds: Vec<String>,
+    pub sample_parent_indices: Vec<usize>,
     pub replicate_summary: String,
     pub strand_summary: String,
     pub absolute_values: String,

@@ -9,8 +9,8 @@ use crate::matrix::writer::{write_matrix, write_matrix_values, write_sorted_regi
 use itertools::Itertools;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
-use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
+use rayon::ThreadPoolBuilder;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ enum SignalKind {
 #[derive(Clone, Debug)]
 struct SignalSample {
     label: String,
+    parent_index: usize,
     unstranded: Vec<String>,
     plus: Vec<String>,
     minus: Vec<String>,
@@ -266,6 +267,7 @@ pub fn r_computematrix(
         for (index, group) in signal_groups.iter().enumerate() {
             signal_samples.push(SignalSample {
                 label: samples_label[index].clone(),
+                parent_index: index,
                 unstranded: group.clone(),
                 plus: Vec::new(),
                 minus: Vec::new(),
@@ -284,6 +286,7 @@ pub fn r_computematrix(
                     } else {
                         base_label.clone()
                     },
+                    parent_index: index,
                     unstranded: Vec::new(),
                     plus: plus.clone(),
                     minus: minus.clone(),
@@ -297,6 +300,7 @@ pub fn r_computematrix(
                     } else {
                         base_label.clone()
                     },
+                    parent_index: index,
                     unstranded: Vec::new(),
                     plus: plus.clone(),
                     minus: minus.clone(),
@@ -306,6 +310,7 @@ pub fn r_computematrix(
             if !sense && !antisense {
                 signal_samples.push(SignalSample {
                     label: base_label.clone(),
+                    parent_index: index,
                     unstranded: Vec::new(),
                     plus,
                     minus,
@@ -360,6 +365,10 @@ pub fn r_computematrix(
                 }
                 .to_string()
             })
+            .collect(),
+        sample_parent_indices: signal_samples
+            .iter()
+            .map(|sample| sample.parent_index)
             .collect(),
         replicate_summary: replicatesummary.to_string(),
         strand_summary: strandsummary.to_string(),

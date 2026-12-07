@@ -110,6 +110,38 @@ def test_plotHeatmap_enables_image_resampling():
             cleanup(plotfile)
 
 
+def test_plotHeatmap_grouped_ranges_and_zero_bounds():
+    args = [
+        "--matrixFile", f"{TEST_DATA}/computeMatrix_result1.gz",
+        "--scaleGroups", "local", "--scaleLocal", "plot",
+        "--scaleMin", "0", "--zMax", "auto",
+    ]
+    plotfile = run_plotHeatmap(args)
+    try:
+        assert os.path.getsize(plotfile) > 0
+    finally:
+        cleanup(plotfile)
+
+
+def test_global_multisample_scale_uses_one_side_colorbar(monkeypatch):
+    calls = []
+    original = matplotlib.figure.Figure.colorbar
+
+    def capture_colorbar(self, *args, **kwargs):
+        calls.append(kwargs.get("orientation", "vertical"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "colorbar", capture_colorbar)
+    plotfile = run_plotHeatmap([
+        "--matrixFile", f"{TEST_DATA}/computeMatrixOperations.mat.gz",
+        "--whatToShow", "heatmap and colorbar",
+    ])
+    try:
+        assert calls == ["vertical"]
+    finally:
+        cleanup(plotfile)
+
+
 def test_plotHeatmap_ggplot():
     """Check that --ggplot produces an output image."""
 

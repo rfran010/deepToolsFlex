@@ -144,6 +144,10 @@ pub fn header_matrix(
         scale_regions.sample_kinds.join("\",\"")
     ));
     headstr.push_str(&format!(
+        "\"sample_parent_indices\":[{}],",
+        scale_regions.sample_parent_indices.iter().join(",")
+    ));
+    headstr.push_str(&format!(
         "\"replicate_summary\":\"{}\",\"strand_summary\":\"{}\",\"absolute_values\":\"{}\",",
         scale_regions.replicate_summary,
         scale_regions.strand_summary,
