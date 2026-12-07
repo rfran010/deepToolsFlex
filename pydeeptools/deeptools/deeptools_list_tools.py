@@ -59,6 +59,7 @@ Each tool should be called by its own name as in the following example:
 
 [Miscellaneous]
     computeMatrixOperations Modifies the output of computeMatrix in a variety of ways.
+    deepToolsFlex update    Updates the configured editable checkout and rebuilds when needed.
 
 
 For more information see the documentation included with the deepToolsFlex repository.
@@ -79,6 +80,9 @@ def process_args(args=None):
 def main(args=None):
     if args is None:
         args = sys.argv[1:]
+    if args and args[0] == 'update':
+        from deeptools.update import main as update_main
+        return update_main(args[1:])
     if not args:
         args = ["--help"]
     process_args(args)
