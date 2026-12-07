@@ -136,7 +136,7 @@ class Profile:
                  reference_point_label=None,
                  start_label='TSS', end_label='TES',
                  plot_height=7,
-                 plot_width=11,
+                 plot_width=7,
                  per_group=False,
                  plot_type='lines',
                  image_format=None,

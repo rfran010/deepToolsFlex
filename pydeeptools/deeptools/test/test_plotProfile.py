@@ -49,7 +49,7 @@ def test_plotProfile_default():
 
     args = (
         f"--matrixFile {TEST_DATA}computeMatrix_result1.gz "
-        "--truncate-labels never"
+        "--truncate-labels never --plotWidth 11"
     ).split()
 
     plotfile = run_plotProfile(args)
@@ -72,7 +72,7 @@ def test_plotProfile_ggplot():
 
     args = (
         f"--matrixFile {TEST_DATA}computeMatrix_result1.gz "
-        "--ggplot --truncate-labels never"
+        "--ggplot --truncate-labels never --plotWidth 11"
     ).split()
 
     plotfile = run_plotProfile(args)
@@ -179,6 +179,7 @@ def test_plotProfile_classic_preserves_zero_rotation():
     ])
     assert classic.label_rotation == 0
     assert modern.label_rotation == 45
+    assert modern.plotWidth == modern.plotHeight == 7
 
 
 @pytest.fixture

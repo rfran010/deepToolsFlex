@@ -589,7 +589,7 @@ def heatmapperOptionalArgs(mode=['heatmap', 'profile'][0]):
         optional.add_argument('--plotWidth',
                               help='Plot width in cm. The minimum value is 1 cm.',
                               type=float,
-                              default=11)
+                              default=7)
 
         optional.add_argument(
             '--plotType',
