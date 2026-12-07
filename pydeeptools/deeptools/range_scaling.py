@@ -211,8 +211,9 @@ def has_distinct_scales(mins, maxs):
     return len(set(pairs)) > 1
 
 
-def resolve_axis_ranges(panel_limits, groups, min_specs, max_specs):
-    """Resolve auto endpoints from matplotlib's natural limits."""
+def resolve_axis_ranges(panel_limits, groups, min_specs, max_specs,
+                        padding_fraction=0.05):
+    """Resolve auto endpoints with headroom beyond matplotlib's natural limits."""
     pooled = {}
     for limits, group in zip(panel_limits, groups):
         lo, hi = limits
@@ -222,8 +223,17 @@ def resolve_axis_ranges(panel_limits, groups, min_specs, max_specs):
     mins, maxs = [], []
     for index, group in enumerate(groups):
         auto_min, auto_max = pooled.get(group, (None, None))
-        lo = auto_min if min_specs[index] == "auto" else min_specs[index]
-        hi = auto_max if max_specs[index] == "auto" else max_specs[index]
+        padding = 0.0
+        if auto_min is not None and auto_max is not None:
+            padding = max((auto_max - auto_min) * padding_fraction, 1e-12)
+        if min_specs[index] == "auto":
+            lo = None if auto_min is None else auto_min - padding
+        else:
+            lo = min_specs[index]
+        if max_specs[index] == "auto":
+            hi = None if auto_max is None else auto_max + padding
+        else:
+            hi = max_specs[index]
         if lo is not None and hi is not None and lo >= hi:
             raise RangeScalingError(
                 f"plot {index + 1} has minimum {lo} greater than or equal to maximum {hi}")

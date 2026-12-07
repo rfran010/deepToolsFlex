@@ -114,3 +114,13 @@ def test_nonfinite_endpoints_are_rejected(value):
 def test_automatic_groups_only_selects_groups_with_auto_bounds():
     assert range_scaling.automatic_groups(
         ["A", "B", "C"], [0, "auto", None], [10, 20, "auto"]) == {"B", "C"}
+
+
+def test_axis_auto_ranges_add_headroom_without_moving_explicit_anchors():
+    mins, maxs = range_scaling.resolve_axis_ranges(
+        [(0, 10), (-10, 0)], ["sense", "anti"],
+        [0, "auto"], ["auto", 0])
+    assert mins == [0, -10.5]
+    assert maxs == [10.5, 0]
+    assert range_scaling.resolve_axis_ranges(
+        [(None, None)], ["empty"], ["auto"], ["auto"]) == ([None], [None])

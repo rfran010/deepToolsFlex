@@ -1,6 +1,5 @@
 """Configuration and bulk argument loading for deepToolsFlex command-line tools."""
 
-import csv
 import json
 import os
 import sys
@@ -19,8 +18,8 @@ def add_config_arguments(parser):
     )
     group.add_argument(
         "--file-parameters", "--fileParameters", "--bulk-supply", "--bulkSupply",
-        metavar="FILE",
-        help="Bulk option values in YAML, JSON, or a header-based delimited table. The format is detected automatically.",
+        metavar="FILE", nargs="+",
+        help="Bulk option values in YAML, JSON, or a header-based tab-delimited table. The format is detected automatically.",
     )
     return parser
 
@@ -32,7 +31,10 @@ def _normalise(name):
 
 
 def _extract_control(argv, names):
-    values = {name: None for name in names}
+    values = {
+        name: [] if name == "file-parameters" else None
+        for name in names
+    }
     remaining = []
     idx = 0
     while idx < len(argv):
@@ -46,13 +48,27 @@ def _extract_control(argv, names):
             if token in aliases:
                 if idx + 1 >= len(argv):
                     raise ValueError(f"{token} requires a file name")
-                values[name] = argv[idx + 1]
-                idx += 2
+                if name == "file-parameters":
+                    paths = []
+                    idx += 1
+                    while idx < len(argv) and not argv[idx].startswith("-"):
+                        paths.append(argv[idx])
+                        idx += 1
+                    if not paths:
+                        raise ValueError(f"{token} requires at least one file name")
+                    values[name].extend(paths)
+                else:
+                    values[name] = argv[idx + 1]
+                    idx += 2
                 matched = True
                 break
             for alias in aliases:
                 if token.startswith(f"{alias}="):
-                    values[name] = token.split("=", 1)[1]
+                    value = token.split("=", 1)[1]
+                    if name == "file-parameters":
+                        values[name].append(value)
+                    else:
+                        values[name] = value
                     idx += 1
                     matched = True
                     break
@@ -109,30 +125,32 @@ def _resolve_value(value, base_dir, option_name):
     return ",".join(values)
 
 
-def _table_mapping(path):
+def _table_mapping(path, accepted_options=None):
+    """Load independent option columns from a tab-delimited table."""
     text = Path(path).read_text(encoding="utf-8-sig")
     populated = [line for line in text.splitlines() if line.strip()]
     if not populated:
         return {}
-    sample = "\n".join(populated[:20])
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters="\t,;|")
-    except csv.Error:
-        dialect = csv.excel_tab if "\t" in populated[0] else csv.excel
-    reader = csv.DictReader(populated, dialect=dialect)
-    if not reader.fieldnames:
+    if "\t" in populated[0]:
+        headers = [header.strip() for header in populated[0].split("\t")]
+    elif len(populated[0].split()) == 1:
+        headers = [populated[0].strip()]
+    else:
+        raise ValueError(
+            f"bulk parameter table {path} must have tab-delimited headers")
+    if not any(headers):
         raise ValueError(f"bulk parameter table {path} has no header")
-    headers = [header for header in reader.fieldnames if header and header.strip()]
-    rows = [row for row in reader if row and any(str(value or "").strip() for value in row.values())]
-    active_headers = [
-        header for header in headers
-        if any(str(row.get(header) or "").strip() for row in rows)
+    accepted_options = set(accepted_options or ())
+    selected = [
+        (index, header) for index, header in enumerate(headers)
+        if header and (not accepted_options or _normalise(header) in accepted_options)
     ]
-    result = {header: [] for header in active_headers}
+    result = {header: [] for _, header in selected}
     base_dir = Path(path).resolve().parent
-    for row_index, row in enumerate(rows, 1):
-        for header in active_headers:
-            value = str(row.get(header) or "").strip()
+    for row_index, line in enumerate(populated[1:], 1):
+        cells = line.split("\t")
+        for column_index, header in selected:
+            value = cells[column_index].strip() if column_index < len(cells) else ""
             if not value:
                 if _normalise(header) in {"signal", "signalplus", "signalminus"}:
                     result[header].append("none")
@@ -143,19 +161,21 @@ def _table_mapping(path):
     return {key: value for key, value in result.items() if value}
 
 
-def _load_mapping(path, tool_name, bulk=False):
+def _load_mapping(path, tool_name, bulk=False, accepted_options=None):
     suffix = Path(path).suffix.lower()
     text = Path(path).read_text(encoding="utf-8-sig")
     first_line = next((line for line in text.splitlines() if line.strip()), "")
     structured_suffix = suffix in {".yaml", ".yml", ".json"}
     structured_content = text.lstrip().startswith(("{", "[", "---")) or ":" in first_line
     if bulk and not structured_suffix and not structured_content:
-        try:
-            return _table_mapping(path)
-        except (csv.Error, UnicodeDecodeError):
-            pass
+        return _table_mapping(path, accepted_options=accepted_options)
     data = _structured_data(path)
     mapping = _tool_mapping(data, tool_name)
+    if bulk and accepted_options:
+        mapping = {
+            key: value for key, value in mapping.items()
+            if _normalise(key) in accepted_options
+        }
     base_dir = Path(path).resolve().parent
     return {
         key: _resolve_value(value, base_dir, key)
@@ -186,6 +206,16 @@ def _option_lookup(parser):
     return lookup
 
 
+def _action_lookup(parser):
+    lookup = {}
+    for action in _all_actions(parser):
+        for option in action.option_strings:
+            if option.startswith("--"):
+                lookup[_normalise(option)] = action
+        lookup[_normalise(action.dest)] = action
+    return lookup
+
+
 def _flatten_values(value):
     if isinstance(value, (list, tuple)):
         for item in value:
@@ -195,6 +225,32 @@ def _flatten_values(value):
                 yield str(item)
     elif value is not None:
         yield str(value)
+
+
+def _merge_mappings(parser, mappings):
+    """Merge bulk mappings using each CLI action's value cardinality."""
+    actions = _action_lookup(parser)
+    merged = {}
+    keys = {}
+    for mapping in mappings:
+        for key, value in mapping.items():
+            normalised = _normalise(key)
+            existing_key = keys.get(normalised)
+            if existing_key is None:
+                merged[key] = value
+                keys[normalised] = key
+                continue
+            action = actions.get(normalised)
+            if action is not None and action.nargs in ("+", "*"):
+                merged[existing_key] = [
+                    *list(_flatten_values(merged[existing_key])),
+                    *list(_flatten_values(value)),
+                ]
+            elif isinstance(merged[existing_key], bool) and isinstance(value, bool):
+                merged[existing_key] = merged[existing_key] or value
+            else:
+                merged[existing_key] = value
+    return merged
 
 
 def _mapping_tokens(parser, mapping, source):
@@ -226,14 +282,28 @@ def parse_tool_args(parser, args, tool_name):
     except ValueError as error:
         parser.error(str(error))
     injected = []
-    for name, bulk in (("config", False), ("file-parameters", True)):
-        path = controls[name]
-        if path:
-            try:
-                mapping = _load_mapping(path, tool_name, bulk=bulk)
-                injected.extend(_mapping_tokens(parser, mapping, path))
-            except (OSError, ValueError, TypeError, json.JSONDecodeError, yaml.YAMLError) as error:
-                parser.error(f"could not load {name} file {path!r}: {error}")
+    config_path = controls["config"]
+    if config_path:
+        try:
+            mapping = _load_mapping(config_path, tool_name)
+            injected.extend(_mapping_tokens(parser, mapping, config_path))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, yaml.YAMLError) as error:
+            parser.error(f"could not load config file {config_path!r}: {error}")
+    bulk_paths = controls["file-parameters"]
+    if bulk_paths:
+        try:
+            accepted = set(_option_lookup(parser))
+            mappings = [
+                _load_mapping(
+                    path, tool_name, bulk=True, accepted_options=accepted)
+                for path in bulk_paths
+            ]
+            mapping = _merge_mappings(parser, mappings)
+            injected.extend(_mapping_tokens(
+                parser, mapping, ", ".join(bulk_paths)))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, yaml.YAMLError) as error:
+            parser.error(
+                f"could not load file-parameters files {bulk_paths!r}: {error}")
     if cli and cli[0] in {"scale-regions", "reference-point"}:
         argv = [cli[0], *injected, *cli[1:]]
     else:
