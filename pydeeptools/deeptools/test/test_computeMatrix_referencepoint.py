@@ -1252,7 +1252,12 @@ def test_file_parameters_with_replicates_labels_and_plot_columns(tmp_path):
         f"{BIGWIG_IN1},{BIGWIG_IN2}\t{BIGWIG_IN1},{BIGWIG_IN2}\tPS_DOX48\tPS\n"
     )
     regions_manifest = tmp_path / "regions.tsv"
-    regions_manifest.write_text(f"regions\n{REGIONS_IN1}\n")
+    regions_manifest.write_text(
+        "regions\tregionsLabel\tupstream\tdownstream\treferencePoint\t"
+        "sortRegions\tbinSize\tsortUsingSamples\tsortUsing\n"
+        f"{REGIONS_IN1}\tSelectedGenes\t1000\t1000\tTSS\t"
+        "descend\t2\t1\tmean\n"
+    )
     args = cm.process_args([
         "reference-point",
         "--sense", "--antisense",
@@ -1263,6 +1268,11 @@ def test_file_parameters_with_replicates_labels_and_plot_columns(tmp_path):
     assert args.signal_plus == [[BIGWIG_IN1, BIGWIG_IN2]] * 4
     assert args.samplesLabel == ["RNA_NT", "RNA_DOX48", "PS_NT", "PS_DOX48"]
     assert args.regionsFileName == [REGIONS_IN1]
+    assert args.beforeRegionStartLength == 1000
+    assert args.afterRegionStartLength == 1000
+    assert args.referencePoint == "TSS"
+    assert args.sortRegions == "descend"
+    assert args.binSize == 2
 
 
 def test_regions_alias_uses_regions_file_destination(tmp_path):

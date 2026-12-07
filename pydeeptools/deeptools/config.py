@@ -8,6 +8,10 @@ from pathlib import Path
 import yaml
 
 CONTROL_OPTIONS = {"config", "fileparameters"}
+KNOWN_INPUT_PATH_OPTIONS = {
+    "matrixfile", "regionsfilename", "scorefilename",
+    "signal", "signalplus", "signalminus",
+}
 
 
 def add_config_arguments(parser):
@@ -106,26 +110,25 @@ def _tool_mapping(data, tool_name):
     return selected
 
 
-def _looks_like_file_option(name):
-    name = _normalise(name)
-    return any(part in name for part in ("file", "signal", "region", "matrix")) and "label" not in name
-
-
-def _resolve_value(value, base_dir, option_name):
+def _resolve_value(value, base_dir, option_name, path_options):
     if isinstance(value, (list, tuple)):
-        return [_resolve_value(item, base_dir, option_name) for item in value]
-    if not _looks_like_file_option(option_name) or not isinstance(value, str):
+        return [_resolve_value(item, base_dir, option_name, path_options) for item in value]
+    if _normalise(option_name) not in path_options or not isinstance(value, str):
         return value
     values = []
     for component in value.split(","):
         component = os.path.expandvars(os.path.expanduser(component.strip()))
+        if component.lower() == "none" or component.startswith(
+                ("http://", "https://", "ftp://")):
+            values.append(component)
+            continue
         if component and not os.path.isabs(component):
             component = str((base_dir / component).resolve())
         values.append(component)
     return ",".join(values)
 
 
-def _table_mapping(path, accepted_options=None):
+def _table_mapping(path, accepted_options=None, path_options=None):
     """Load independent option columns from a tab-delimited table."""
     text = Path(path).read_text(encoding="utf-8-sig")
     populated = [line for line in text.splitlines() if line.strip()]
@@ -141,6 +144,7 @@ def _table_mapping(path, accepted_options=None):
     if not any(headers):
         raise ValueError(f"bulk parameter table {path} has no header")
     accepted_options = set(accepted_options or ())
+    path_options = set(path_options or KNOWN_INPUT_PATH_OPTIONS)
     selected = [
         (index, header) for index, header in enumerate(headers)
         if header and (not accepted_options or _normalise(header) in accepted_options)
@@ -157,18 +161,21 @@ def _table_mapping(path, accepted_options=None):
                 elif _normalise(header) == "sampleslabel":
                     result[header].append(f"Sample{row_index}")
                 continue
-            result[header].append(_resolve_value(value, base_dir, header))
+            result[header].append(
+                _resolve_value(value, base_dir, header, path_options))
     return {key: value for key, value in result.items() if value}
 
 
-def _load_mapping(path, tool_name, bulk=False, accepted_options=None):
+def _load_mapping(path, tool_name, bulk=False, accepted_options=None,
+                  path_options=None):
     suffix = Path(path).suffix.lower()
     text = Path(path).read_text(encoding="utf-8-sig")
     first_line = next((line for line in text.splitlines() if line.strip()), "")
     structured_suffix = suffix in {".yaml", ".yml", ".json"}
     structured_content = text.lstrip().startswith(("{", "[", "---")) or ":" in first_line
     if bulk and not structured_suffix and not structured_content:
-        return _table_mapping(path, accepted_options=accepted_options)
+        return _table_mapping(
+            path, accepted_options=accepted_options, path_options=path_options)
     data = _structured_data(path)
     mapping = _tool_mapping(data, tool_name)
     if bulk and accepted_options:
@@ -177,8 +184,9 @@ def _load_mapping(path, tool_name, bulk=False, accepted_options=None):
             if _normalise(key) in accepted_options
         }
     base_dir = Path(path).resolve().parent
+    path_options = set(path_options or ())
     return {
-        key: _resolve_value(value, base_dir, key)
+        key: _resolve_value(value, base_dir, key, path_options)
         for key, value in mapping.items()
     }
 
@@ -214,6 +222,20 @@ def _action_lookup(parser):
                 lookup[_normalise(option)] = action
         lookup[_normalise(action.dest)] = action
     return lookup
+
+
+def _path_option_lookup(parser):
+    """Return normalized options whose values represent filesystem paths."""
+    paths = set(KNOWN_INPUT_PATH_OPTIONS)
+    for action in _all_actions(parser):
+        type_name = getattr(action.type, "__name__", "")
+        is_path = type_name in {"existingFile", "writableFile"} or \
+            _normalise(action.dest) in KNOWN_INPUT_PATH_OPTIONS
+        if not is_path:
+            continue
+        paths.add(_normalise(action.dest))
+        paths.update(_normalise(option) for option in action.option_strings)
+    return paths
 
 
 def _flatten_values(value):
@@ -283,9 +305,11 @@ def parse_tool_args(parser, args, tool_name):
         parser.error(str(error))
     injected = []
     config_path = controls["config"]
+    path_options = _path_option_lookup(parser)
     if config_path:
         try:
-            mapping = _load_mapping(config_path, tool_name)
+            mapping = _load_mapping(
+                config_path, tool_name, path_options=path_options)
             injected.extend(_mapping_tokens(parser, mapping, config_path))
         except (OSError, ValueError, TypeError, json.JSONDecodeError, yaml.YAMLError) as error:
             parser.error(f"could not load config file {config_path!r}: {error}")
@@ -295,7 +319,8 @@ def parse_tool_args(parser, args, tool_name):
             accepted = set(_option_lookup(parser))
             mappings = [
                 _load_mapping(
-                    path, tool_name, bulk=True, accepted_options=accepted)
+                    path, tool_name, bulk=True, accepted_options=accepted,
+                    path_options=path_options)
                 for path in bulk_paths
             ]
             mapping = _merge_mappings(parser, mappings)
