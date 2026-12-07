@@ -343,10 +343,7 @@ class Profile:
         return label
 
     def format_line_label(self, label, index):
-        role = 'sample' if self.per_group else 'region'
-        if not self.classic_view and self.truncate_labels != 'smart':
-            label = str(label).replace('.bed', '').replace('.bw', '')
-        return self.label_truncator.profile_line(label, role, index)
+        return self.label_truncator.profile_line(label, index, classic_view=self.classic_view)
 
     def getTicks(self, idx):
         """
@@ -676,7 +673,6 @@ class Profile:
             ticks[-1].label1.set_horizontalalignment('right')
 
             handles, labels = ax.get_legend_handles_labels()
-            legend_labels = [justify_text(label, 100) for label in labels]
 
             if first and self.y_axis_label != '':
                 ax.set_ylabel(self.y_axis_label)
@@ -694,7 +690,7 @@ class Profile:
                                loc=self.legend_location.replace('-', ' '), frameon=False,
                                prop=self.font_p)
         elif not self.classic_view and not self.overlay_strands:
-            ax_list[-1].legend(handles, legend_labels, loc=self.legend_location.replace('-', ' '),
+            ax_list[-1].legend(handles, labels, loc=self.legend_location.replace('-', ' '),
                                bbox_to_anchor=(0.5, -0.18), ncol=1, frameon=False, prop={'size': 7})
 
 

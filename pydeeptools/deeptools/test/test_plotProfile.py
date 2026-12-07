@@ -264,10 +264,23 @@ def test_strand_overlay_cli_with_scale_groups(tmp_path, monkeypatch, strand_matr
 
     monkeypatch.setattr(heatmapper.heatmapper, "read_matrix_file", read_matrix)
     output = tmp_path / "profile.png"
+    manifest = tmp_path / "regions.tsv"
+    manifest.write_text("regionsLabel\nPS_DownGenes\nPS_UpGenes\n")
+    legends = []
+    original_legend = matplotlib.axes.Axes.legend
+
+    def record_legend(axis, *args, **kwargs):
+        legend = original_legend(axis, *args, **kwargs)
+        legends.append([text.get_text() for text in legend.get_texts()])
+        return legend
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "legend", record_legend)
     with pytest.warns(UserWarning, match="ignored with --overlayStrands"):
         deeptools.plotProfile.main([
             "-m", f"{TEST_DATA}computeMatrix_result1.gz", "-out", str(output),
             "--overlay-strands", "--scaleGroups", "A", "B", "A", "other",
             "--scaleStrands", "separate",
+            "--fileParameters", str(manifest),
         ])
     assert output.stat().st_size > 0
+    assert legends == [["PS_DownGenes", "PS_UpGenes", "Sense", "Antisense"]]

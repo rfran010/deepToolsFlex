@@ -11,6 +11,7 @@ from PIL import Image
 import deeptools.plotHeatmap
 import deeptools.plotProfile
 from deeptools import heatmapper
+from deeptools.heatmapper_utilities import justify_text
 from deeptools.label_utils import truncate_label as truncate_profile_label
 from deeptools.plotHeatmap import LabelTruncator, smart_labels, truncate_label
 
@@ -56,6 +57,34 @@ def test_invalid_region_label_count_reports_expected_groups(tmp_path):
             "-out", str(tmp_path / "plot.png"),
             "--regionsLabel", "one", "two",
         ])
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("always", "SelectedGenes.lo..."),
+    ("never", justify_text("SelectedGenes.long_annotation.bw", 15)),
+])
+def test_profile_legends_format_manifest_labels_consistently(tmp_path, monkeypatch, mode, expected):
+    manifest = tmp_path / "regions.tsv"
+    manifest.write_text("regionsLabel\nSelectedGenes.long_annotation.bw.bed\n")
+    labels = []
+
+    def record_legend(original):
+        def capture(parent, *args, **kwargs):
+            legend = original(parent, *args, **kwargs)
+            labels.extend(text.get_text() for text in legend.get_texts())
+            return legend
+        return capture
+
+    for owner in (matplotlib.figure.Figure, matplotlib.axes.Axes):
+        monkeypatch.setattr(owner, "legend", record_legend(owner.legend))
+    for plotter, width in [(deeptools.plotHeatmap, "--heatmapWidth"),
+                           (deeptools.plotProfile, "--plotWidth")]:
+        plotter.main([
+            "-m", os.path.join(TEST_DATA, "computeMatrix_result1.gz"),
+            "-out", str(tmp_path / f"{plotter.__name__}.png"),
+            "--fileParameters", str(manifest), "--truncateLabels", mode, width, "4",
+        ])
+    assert labels == [expected, expected]
 
 
 def run_plotHeatmap(args):

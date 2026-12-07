@@ -5,6 +5,8 @@ from collections import Counter
 
 import numpy as np
 
+from deeptools.heatmapper_utilities import justify_text
+
 
 def set_plot_region_labels(matrix, labels):
     """Apply plot labels, allowing a leading TSV header in shell-extracted lists."""
@@ -118,8 +120,18 @@ class LabelTruncator:
             return self.smart_format(label, role, row_index, dimension)
         return self.format(label, role, dimension, count > 1)
 
-    def profile_line(self, label, role, label_index=None):
+    def profile_line(self, label, label_index, *, classic_view):
+        """Format a summary curve's label in either plotting command."""
+        role = 'sample' if self.per_group else 'region'
         count = self.sample_count if self.per_group else self.group_count
         if self.mode == 'smart':
             return self.smart_format(label, role, label_index, self.plot_width)
-        return self.format(label, role, self.plot_width, count > 1)
+        if not classic_view:
+            if role == 'sample':
+                label = re.sub(r"\.filtered\..*", "", label)
+            else:
+                label = label.replace('.bed', '')
+        label = self.format(label, role, self.plot_width, count > 1)
+        if not classic_view and self.mode == 'never':
+            return justify_text(label, 15)
+        return label

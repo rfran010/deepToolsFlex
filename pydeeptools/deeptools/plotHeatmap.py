@@ -1,10 +1,8 @@
 
 import argparse
 import copy
-import os
 import re
 import sys
-from collections import Counter
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -23,126 +21,16 @@ from deeptools import (
 from deeptools.computeMatrixOperations import filterHeatmapValues
 from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.heatmapper_utilities import justify_text, plot_single
-from deeptools.label_utils import set_plot_region_labels
+from deeptools.label_utils import (
+    LabelTruncator,
+    set_plot_region_labels,
+    smart_labels,  # noqa: F401 (legacy import)
+    truncate_label,  # noqa: F401 (legacy import)
+)
 
 debug = 0
 plt.ioff()
 
-
-def truncate_label(label, max_characters):
-    """Retain up to ``max_characters`` and append an ellipsis if truncated."""
-    label = str(label)
-    max_characters = max(1, int(max_characters))
-    if len(label) <= max_characters:
-        return label
-    return f"{label[:max_characters]}..."
-
-
-def _label_tokens(label):
-    """Split a file-like label into structural tokens."""
-    tokens = [token for token in re.split(r'[._-]+', os.path.basename(str(label))) if token]
-    file_extensions = {'bam', 'bed', 'bedgraph', 'bw', 'bigwig', 'cram', 'gz'}
-    if len(tokens) > 1 and tokens[-1].lower() in file_extensions:
-        tokens[-2] = f"{tokens[-2]}.{tokens[-1]}"
-        tokens.pop()
-    return tokens
-
-
-def smart_labels(labels):
-    """Return a shared structural header and the unique part of each label."""
-    labels = [str(label) for label in labels]
-    if len(labels) < 2:
-        return None, labels
-    token_lists = [_label_tokens(label) for label in labels]
-    common = Counter(token_lists[0])
-    for tokens in token_lists[1:]:
-        common &= Counter(tokens)
-    if not common:
-        return None, labels
-
-    remaining_common = common.copy()
-    representative = []
-    for token in token_lists[0]:
-        if remaining_common[token]:
-            representative.append(token)
-            remaining_common[token] -= 1
-
-    unique_labels = []
-    for tokens in token_lists:
-        remaining = common.copy()
-        unique = []
-        for token in tokens:
-            if remaining[token]:
-                remaining[token] -= 1
-                continue
-            token = re.sub(r'(?i)^rep(?:licate)?(?=.)', '', token)
-            if token:
-                unique.append(token)
-        unique_labels.append('_'.join(unique))
-
-    if not representative or any(not label for label in unique_labels):
-        return None, labels
-    if len(set(unique_labels)) != len(unique_labels):
-        return None, labels
-    return ','.join(representative), unique_labels
-
-
-class LabelTruncator:
-    """Dimension-aware label truncation for sample and region roles."""
-
-    def __init__(self, matrix, mode, heatmap_width, heatmap_height, per_group):
-        self.characters_per_4cm = {'sample': 16, 'region': 16}
-        self.mode = mode
-        self.heatmap_width = heatmap_width
-        self.heatmap_height = heatmap_height
-        self.per_group = per_group
-        self.sample_count = matrix.get_num_samples()
-        self.group_count = matrix.get_num_groups()
-        self.smart_sets = {
-            'sample': smart_labels(matrix.sample_labels),
-            'region': smart_labels(matrix.group_labels),
-        }
-        group_sizes = np.diff(matrix.group_boundaries).astype(float)
-        self.group_heights = heatmap_height * group_sizes / group_sizes.sum()
-
-    def format(self, label, role, dimension_cm, crowded):
-        if self.mode == 'never' or (self.mode == 'auto' and not crowded and dimension_cm >= 4):
-            return str(label)
-        base = self.characters_per_4cm[role]
-        return truncate_label(label, round(base * dimension_cm / 4.0))
-
-    def smart_format(self, label, role, label_index, dimension_cm):
-        representative, unique_labels = self.smart_sets[role]
-        if representative is None or label_index is None or label_index >= len(unique_labels):
-            return self.format(label, role, dimension_cm, True)
-        base = self.characters_per_4cm[role]
-        unique = truncate_label(unique_labels[label_index], round(base * dimension_cm / 4.0))
-        if label_index == 0:
-            return f"{representative}\n{unique}"
-        return unique
-
-    def column(self, label, role, label_index=None):
-        column_count = self.group_count if self.per_group else self.sample_count
-        if self.mode == 'smart':
-            return self.smart_format(label, role, label_index, self.heatmap_width)
-        return self.format(label, role, self.heatmap_width, column_count > 1)
-
-    def row(self, label, role, row_index):
-        if self.per_group:
-            dimension = self.heatmap_height / self.sample_count
-            row_count = self.sample_count
-        else:
-            dimension = self.group_heights[row_index]
-            row_count = self.group_count
-        if self.mode == 'smart':
-            return self.smart_format(label, role, row_index, dimension)
-        return self.format(label, role, dimension, row_count > 1)
-
-    def profile_line(self, label, role, label_index=None):
-        line_count = self.sample_count if self.per_group else self.group_count
-        if self.mode == 'smart':
-            return self.smart_format(label, role, label_index, self.heatmap_width)
-        return self.format(label, role, self.heatmap_width, line_count > 1)
 
 def parse_arguments(args=None):
     parser = argparse.ArgumentParser(
@@ -280,18 +168,10 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
         for group in range(iterNum2):
             if perGroup:
                 sub_matrix = hm.matrix.get_matrix(sample_id, group)
-                line_label = sub_matrix['sample']
-                if not classic_view and label_truncator.mode != 'smart':
-                    line_label = re.sub(r"\.filtered\..*", "", line_label)
             else:
                 sub_matrix = hm.matrix.get_matrix(group, sample_id)
-                line_label = sub_matrix['group']
-                if not classic_view and label_truncator.mode != 'smart':
-                    line_label = line_label.replace('.bed', '')
-            line_role = 'sample' if perGroup else 'region'
-            line_label = label_truncator.profile_line(line_label, line_role, group)
-            if not classic_view and label_truncator.mode == 'never':
-                line_label = justify_text(line_label, 15)
+            label = sub_matrix['sample' if perGroup else 'group']
+            line_label = label_truncator.profile_line(label, group, classic_view=classic_view)
 
             plot_single(ax_profile, sub_matrix['matrix'],
                         averageType,
