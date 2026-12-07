@@ -1252,7 +1252,7 @@ def test_file_parameters_with_replicates_labels_and_plot_columns(tmp_path):
         f"{BIGWIG_IN1},{BIGWIG_IN2}\t{BIGWIG_IN1},{BIGWIG_IN2}\tPS_DOX48\tPS\n"
     )
     regions_manifest = tmp_path / "regions.tsv"
-    regions_manifest.write_text(f"regionsFileName\n{REGIONS_IN1}\n")
+    regions_manifest.write_text(f"regions\n{REGIONS_IN1}\n")
     args = cm.process_args([
         "reference-point",
         "--sense", "--antisense",
@@ -1262,6 +1262,15 @@ def test_file_parameters_with_replicates_labels_and_plot_columns(tmp_path):
     assert args.signal_minus == [[BIGWIG_IN1, BIGWIG_IN2]] * 4
     assert args.signal_plus == [[BIGWIG_IN1, BIGWIG_IN2]] * 4
     assert args.samplesLabel == ["RNA_NT", "RNA_DOX48", "PS_NT", "PS_DOX48"]
+    assert args.regionsFileName == [REGIONS_IN1]
+
+
+def test_regions_alias_uses_regions_file_destination(tmp_path):
+    args = cm.process_args([
+        "reference-point", "--regions", REGIONS_IN1,
+        "--signal", BIGWIG_IN1,
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
     assert args.regionsFileName == [REGIONS_IN1]
 
 

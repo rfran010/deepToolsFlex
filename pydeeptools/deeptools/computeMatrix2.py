@@ -87,6 +87,7 @@ def computeMatrixRequiredArgs(args=None):
     add_config_arguments(parser)
     required.add_argument(
         "--regionsFileName",
+        "--regions",
         "-R",
         metavar="File",
         help="File name or names, in BED or GTF format, containing "
@@ -99,9 +100,10 @@ def computeMatrixRequiredArgs(args=None):
     required.add_argument(
         "--scoreFileName",
         "-S",
-        help="bigWig file(s) containing "
-        "the scores to be plotted. Multiple files should be separated by spaced. BigWig "
-        "files can be obtained by using the bamCoverage "
+        help="BigWig files containing the scores to plot. Separate files with spaces; "
+        "each file is one sample. This is the legacy unstranded interface and cannot "
+        "be combined with --signal, --signalPlus, or --signalMinus. BigWig files can "
+        "be obtained by using the bamCoverage "
         "or bamCompare tools. More information about "
         "the bigWig file format can be found at "
         "http://genome.ucsc.edu/goldenPath/help/bigWig.html ",
@@ -115,7 +117,8 @@ def computeMatrixRequiredArgs(args=None):
         metavar="SAMPLE",
         help="Unstranded signal samples. Each space-separated value is one sample; "
         "comma-separated paths within a sample are replicates. Paths, ~, environment "
-        "variables, and glob patterns are expanded by computeMatrix.",
+        "variables, and glob patterns are expanded by computeMatrix. Cannot be combined "
+        "with --scoreFileName or stranded signal options.",
     )
     required.add_argument(
         "--signal-plus", "--signalPlus",
