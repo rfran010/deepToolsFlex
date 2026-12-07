@@ -4,7 +4,7 @@ use bigtools::beddata::BedParserStreamingIterator;
 use bigtools::{BigWigRead, BigWigWrite, Value};
 use flate2::read::MultiGzDecoder;
 use rust_htslib::bam::{IndexedReader, Read, Reader};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::prelude::*;
 use std::io::{BufReader, BufWriter, Write};
@@ -732,9 +732,30 @@ pub fn bwintervals(
         .unwrap_or_else(|e| panic!("Failed to open bigwig file '{}': {}", bwfile, e));
     let mut reader = BigWigRead::open(bwf)
         .unwrap_or_else(|e| panic!("Failed to parse bigwig file '{}': {}", bwfile, e));
+    let chromosomes: HashSet<_> = reader
+        .chroms()
+        .iter()
+        .map(|chrom| chrom.name.clone())
+        .collect();
+    let mut warned_missing = HashSet::new();
+    let missing_value = if scale_regions.missingdata_as_zero {
+        0.0
+    } else {
+        f32::NAN
+    };
 
     // Iterate over regions and slopregions synchronously.
     for (sls, region) in slopregions.iter().zip(regions.iter()) {
+        if !chromosomes.contains(&region.chrom) {
+            if warned_missing.insert(region.chrom.as_str()) {
+                eprintln!(
+                    "WARNING: Chromosome '{}' is absent from bigWig '{}'; using missing signal.",
+                    region.chrom, bwfile
+                );
+            }
+            bwvals.push(vec![missing_value; sls.len()]);
+            continue;
+        }
         let mut bwval: Vec<f32> = Vec::new();
         // get 'min and max' to query
         // at some point this should become an impl but man am I tired.

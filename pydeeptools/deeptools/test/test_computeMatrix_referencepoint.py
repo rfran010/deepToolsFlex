@@ -7,6 +7,7 @@ import tempfile
 from typing import Any
 
 import numpy as np
+import pyBigWig
 import pytest
 
 import deeptools.computeMatrix2 as cm
@@ -1328,6 +1329,35 @@ def test_combined_variation_counts_plus_and_minus_as_independent_observations(tm
         "-o", str(tmp_path / "matrix.gz"),
     ])
     assert args.replicate_variation == "sd"
+
+
+@pytest.mark.parametrize("missing_as_zero", [False, True])
+def test_compute_matrix_handles_missing_chromosome_in_later_track(tmp_path, capfd, missing_as_zero):
+    regions = tmp_path / "regions.bed"
+    regions.write_text("chrM\t20\t30\tfirst\t0\t+\nchrM\t40\t50\tsecond\t0\t+\n"
+                       "chr1\t20\t30\tthird\t0\t+\n")
+    tracks = []
+    for name, chromosomes in [("complete", ["chr1", "chrM"]), ("partial", ["chr1"])]:
+        path = str(tmp_path / f"{name}.bw")
+        with pyBigWig.open(path, "w") as track:
+            track.addHeader([(chrom, 100) for chrom in chromosomes])
+            for chrom in chromosomes:
+                track.addEntries([chrom], [0], ends=[100], values=[2.0])
+        tracks.append(path)
+    output = str(tmp_path / "matrix.gz")
+    args = [
+        "reference-point", "-R", str(regions), "-S", *tracks,
+        "-b", "0", "-a", "10", "--binSize", "10", "--sortRegions", "keep", "-o", output,
+    ]
+    if missing_as_zero:
+        args.append("--missingDataAsZero")
+
+    cm.main(args)
+
+    _, data = _parse_mat_gz(output)
+    missing = 0.0 if missing_as_zero else np.nan
+    np.testing.assert_allclose(data, [[2.0, missing], [2.0, missing], [2.0, 2.0]])
+    assert capfd.readouterr().err.count("Chromosome 'chrM' is absent") == 1
 
 
 def test_compute_matrix_replicate_mean_and_sd():
