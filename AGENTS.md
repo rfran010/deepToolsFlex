@@ -57,7 +57,9 @@ For CLI, version, packaging, or Galaxy changes, run:
 - Add regression tests for bug fixes and new behavior.
 - Check numerical output with appropriate tolerances.
 - Update Galaxy wrappers and tests whenever exposed CLI behavior changes.
-- Keep Python, Cargo, Cargo.lock, and Galaxy versions synchronized.
+- Keep Python, Cargo, and Cargo.lock versions synchronized.
+- Use X.Y.Z+flex.N for deepToolsFlex releases.
+- Keep the Galaxy compatibility version at X.Y.Z.
 - Manage releases manually; update `CHANGELOG.md` when preparing a release.
 - Use Conventional Commit-style PR titles.
 - Do not modify unrelated files or regenerate lock files without cause.

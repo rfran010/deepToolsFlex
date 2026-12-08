@@ -176,10 +176,11 @@ def main() -> None:
     )
 
     pkg_version = deeptools_version()
+    upstream_version = pkg_version.split("+", 1)[0]
     galaxy_version = galaxy_tool_version()
-    if galaxy_version != pkg_version:
+    if galaxy_version != upstream_version:
         mismatches["deeptools: galaxy/wrapper/deepTools_macros.xml @TOOL_VERSION@"] = (
-            pkg_version,
+            upstream_version,
             galaxy_version,
         )
 

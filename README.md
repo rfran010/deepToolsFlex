@@ -1,5 +1,9 @@
 # deepToolsFlex
 
+**Current release:** `4.1.0+flex.1`
+
+Versions follow `X.Y.Z+flex.N`, where `X.Y.Z` identifies the upstream deepTools version and `N` identifies the deepToolsFlex revision.
+
 deepToolsFlex is a customized deepTools 4.1.0 fork for flexible stranded-signal analysis,
 replicate-aware matrix generation, configurable transformations, and compatible classic
 plot rendering. Existing deepTools command names and matrix workflows remain available.
