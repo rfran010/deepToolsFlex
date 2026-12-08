@@ -58,7 +58,7 @@ For CLI, version, packaging, or Galaxy changes, run:
 - Check numerical output with appropriate tolerances.
 - Update Galaxy wrappers and tests whenever exposed CLI behavior changes.
 - Keep Python, Cargo, Cargo.lock, and Galaxy versions synchronized.
-- Do not hand-edit generated release sections of `CHANGELOG.md`.
+- Manage releases manually; update `CHANGELOG.md` when preparing a release.
 - Use Conventional Commit-style PR titles.
 - Do not modify unrelated files or regenerate lock files without cause.
 - Treat dependency upgrades as separate changes and document compatibility

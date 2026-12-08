@@ -12,7 +12,7 @@ for contributing to the repository :**
 * Submit a pull request to this repository
 * Add description of your changes
 * Make sure your PR follows the [Conventional Commits](https://www.conventionalcommits.org/) format
-* do NOT make changes to CHANGELOG.md, release-please will handle that
+* Releases are managed manually. Update the changelog and package versions when preparing a release.
 * Ensure tests are passing
 * Ensure branch is mergable
 * Note that your PR will be squash-merged
