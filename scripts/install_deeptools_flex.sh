@@ -26,7 +26,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ ! -d "$REPO_DIR/.git" ]]; then
+if [[ ! -e "$REPO_DIR/.git" ]]; then
     if [[ -n "$BRANCH" ]]; then
         git clone --branch "$BRANCH" "$REPO_URL" "$REPO_DIR"
     else
@@ -34,7 +34,25 @@ if [[ ! -d "$REPO_DIR/.git" ]]; then
     fi
 fi
 REPO_DIR="$(CDPATH= cd -- "$REPO_DIR" && pwd -P)"
-BRANCH="${BRANCH:-$(git -C "$REPO_DIR" branch --show-current)}"
+if [[ "$(git -C "$REPO_DIR" rev-parse --show-toplevel)" != "$REPO_DIR" ]]; then
+    echo "Not a Git checkout root: $REPO_DIR" >&2
+    exit 1
+fi
+CURRENT_BRANCH="$(git -C "$REPO_DIR" branch --show-current)"
+if [[ -z "$CURRENT_BRANCH" ]]; then
+    echo "Cannot configure updates for a detached HEAD; switch to a branch first." >&2
+    exit 1
+fi
+if [[ -n "$BRANCH" && "$BRANCH" != "$CURRENT_BRANCH" ]]; then
+    echo "Requested branch '$BRANCH' differs from checked-out branch '$CURRENT_BRANCH'. Switch branches explicitly before installing." >&2
+    exit 1
+fi
+BRANCH="$CURRENT_BRANCH"
+git -C "$REPO_DIR" remote get-url origin >/dev/null
+if [[ -n "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ]]; then
+    echo "Commit or stash tracked checkout changes before installing." >&2
+    exit 1
+fi
 
 read -r -a OPTIONAL_PACKAGES <<< "$EXTRA_PACKAGES"
 "$CONDA_EXE_NAME" create -y -n "$ENV_NAME" -c conda-forge -c bioconda \
@@ -51,6 +69,11 @@ ENV_PREFIX="$("$CONDA_EXE_NAME" run -n "$ENV_NAME" python -c 'import sys; print(
     OPENSSL_NO_VENDOR="1" \
     OPENSSL_DIR="$ENV_PREFIX"
 "$CONDA_EXE_NAME" run -n "$ENV_NAME" python -m pip install -e "$REPO_DIR"
+
+# Record a successful initial installation for the updater.
+"$CONDA_EXE_NAME" run -n "$ENV_NAME" python -c \
+    'from deeptools.update import _checkout_path, _git, _record_revision, _state_path; import sys; repo = _checkout_path(sys.argv[1]); _record_revision(_state_path(repo), _git(repo, "rev-parse", "HEAD"))' \
+    "$REPO_DIR"
 
 echo "Installed deepToolsFlex in conda environment '$ENV_NAME'."
 echo "Activate with: conda activate $ENV_NAME"
