@@ -1,12 +1,20 @@
 """Update deepToolsFlex from its configured checkout."""
 
 import argparse
-import hashlib
+import json
 import os
 import subprocess
 import sys
 import tempfile
+from email.parser import BytesParser
+from importlib.metadata import PackageNotFoundError, requires
 from pathlib import Path
+from zipfile import ZipFile
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 
 def _git(repo, *args):
@@ -50,28 +58,70 @@ def _checkout_path(repo):
     )
 
 
-def _state_path(repo):
-    # One build checkpoint per environment and source checkout.
-    key = hashlib.sha256(os.fsencode(repo)).hexdigest()
-    return Path(sys.prefix) / "share" / "deeptoolsflex" / "updates" / key
+def _state_path():
+    return Path(sys.prefix) / "share" / "deeptoolsflex" / "installed.json"
 
 
-def _record_revision(path, revision):
+def _record_install(repo, revision):
+    path = _state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     # Atomic replacement avoids leaving a partially written checkpoint.
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        handle.write(revision + "\n")
+    temporary = None
     try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump({"checkout": str(repo), "revision": revision}, handle)
+            handle.write("\n")
         temporary.replace(path)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _installed_checkout(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _install_checkout(repo):
+    pip = [sys.executable, "-m", "pip"]
+    with tempfile.TemporaryDirectory() as directory:
+        subprocess.run([*pip, "wheel", "--no-deps", "--wheel-dir", directory, str(repo)], check=True)
+        wheels = list(Path(directory).glob("*.whl"))
+        if len(wheels) != 1:
+            raise RuntimeError("Expected pip to build one deepToolsFlex wheel.")
+        wheel = wheels[0]
+        try:
+            installed_requirements = sorted(requires("deepToolsFlex") or [])
+        except PackageNotFoundError:
+            installed_requirements = None
+        with ZipFile(wheel) as archive:
+            metadata = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+            if len(metadata) != 1:
+                raise RuntimeError("Expected one METADATA file in the deepToolsFlex wheel.")
+            wheel_requirements = sorted(BytesParser().parsebytes(archive.read(metadata[0])).get_all("Requires-Dist", []))
+        options = ["--no-deps"] if installed_requirements == wheel_requirements else []
+        subprocess.run([*pip, "install", "--force-reinstall", *options, str(wheel)], check=True)
 
 
 def update_checkout(repo=None, remote=None, branch=None, reinstall=False):
     repo = _checkout_path(repo)
     remote = remote or os.environ.get("DEEPTOOLS_FLEX_REMOTE", "origin")
     branch = branch or os.environ.get("DEEPTOOLS_FLEX_BRANCH")
+    state = _state_path()
+    state.parent.mkdir(parents=True, exist_ok=True)
+    with state.with_suffix(".lock").open("a+b") as lock:
+        if os.name == "nt":
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return _update_checkout(repo, remote, branch, reinstall, state)
+
+
+def _update_checkout(repo, remote, branch, reinstall, state):
     if not (repo / ".git").exists() or Path(_git(repo, "rev-parse", "--show-toplevel")).resolve() != repo:
         raise RuntimeError(f"{repo} is not a Git checkout root; set DEEPTOOLS_FLEX_REPO or use --repo")
     current_branch = _git(repo, "branch", "--show-current")
@@ -82,21 +132,17 @@ def update_checkout(repo=None, remote=None, branch=None, reinstall=False):
     if _git(repo, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("Commit or stash tracked checkout changes before updating.")
     before = _git(repo, "rev-parse", "HEAD")
-    state = _state_path(repo)
-    installed = state.read_text().strip() if state.exists() else None
+    installed = _installed_checkout(state)
     _git(repo, "pull", "--ff-only", "--", remote, branch or current_branch)
     after = _git(repo, "rev-parse", "HEAD")
     changed = _changed_paths(repo, before, after)
     # An editable install may already have a checkpoint for this revision.
-    did_reinstall = reinstall or installed != after or _editable_checkout() is not None
+    did_reinstall = reinstall or installed != {"checkout": str(repo), "revision": after} or _editable_checkout() is not None
     if did_reinstall:
         # A failed or interrupted reinstall must leave no successful checkpoint.
         state.unlink(missing_ok=True)
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--force-reinstall", str(repo)],
-            check=True,
-        )
-        _record_revision(state, after)
+        _install_checkout(repo)
+        _record_install(repo, after)
     return before, after, changed, did_reinstall
 
 

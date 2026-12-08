@@ -3,7 +3,9 @@ set -euo pipefail
 
 ENV_NAME="${DEEPTOOLS_FLEX_ENV_NAME:-deeptools-flex}"
 REPO_URL="${DEEPTOOLS_FLEX_REPO_URL:-https://github.com/rfran010/deepToolsFlex.git}"
-REPO_DIR="${DEEPTOOLS_FLEX_REPO_DIR:-}"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(dirname -- "$SCRIPT_DIR")"
+REPO_DIR="${DEEPTOOLS_FLEX_REPO_DIR:-$REPO_ROOT}"
 BRANCH="${DEEPTOOLS_FLEX_BRANCH:-}"
 PYTHON_VERSION="${DEEPTOOLS_FLEX_PYTHON:-3.12}"
 CONDA_EXE_NAME="${CONDA_EXE:-conda}"
@@ -11,7 +13,7 @@ EXTRA_PACKAGES="${DEEPTOOLS_FLEX_CONDA_PACKAGES:-}"
 
 usage() {
     echo "Usage: $0 [--env NAME] [--repo-url URL] [--repo-dir PATH] [--branch NAME] [--python VERSION] [--packages 'PKG ...']"
-    echo "Checkout defaults to DEEPTOOLS_FLEX_REPO_DIR, the checkout containing this script, or deepToolsFlex beside a standalone script."
+    echo "Checkout defaults to DEEPTOOLS_FLEX_REPO_DIR or the parent of the script directory."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -26,16 +28,6 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
-
-if [[ -z "$REPO_DIR" ]]; then
-    SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-    CHECKOUT_DIR="$(dirname -- "$SCRIPT_DIR")"
-    if [[ -e "$CHECKOUT_DIR/.git" && -f "$CHECKOUT_DIR/pyproject.toml" && -f "$CHECKOUT_DIR/Cargo.toml" ]]; then
-        REPO_DIR="$CHECKOUT_DIR"
-    else
-        REPO_DIR="$SCRIPT_DIR/deepToolsFlex"
-    fi
-fi
 
 if [[ ! -e "$REPO_DIR/.git" ]]; then
     if [[ -n "$BRANCH" ]]; then
@@ -84,7 +76,13 @@ REVISION="$(git -C "$REPO_DIR" rev-parse HEAD)"
 
 # Record a successful initial installation for the updater.
 "$CONDA_EXE_NAME" run -n "$ENV_NAME" python -c \
-    'from deeptools.update import _checkout_path, _record_revision, _state_path; import sys; _record_revision(_state_path(_checkout_path(sys.argv[1])), sys.argv[2])' \
+    'import sys
+from deeptools import update
+repo = update._checkout_path(sys.argv[1])
+if hasattr(update, "_record_install"):
+    update._record_install(repo, sys.argv[2])
+else:
+    update._record_revision(update._state_path(repo), sys.argv[2])' \
     "$REPO_DIR" "$REVISION"
 
 echo "Installed deepToolsFlex in conda environment '$ENV_NAME'."

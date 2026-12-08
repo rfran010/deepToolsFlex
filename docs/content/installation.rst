@@ -29,11 +29,10 @@ For a private repository, authenticate using SSH or HTTPS:
 The script creates ``deeptools-flex`` with Python, pip, Rust, maturin, libclang/clang,
 HTSlib, zlib, OpenSSL, and pkg-config. It stores the checkout, remote, branch, and build
 variables through ``conda env config vars``, then runs ``python -m pip install`` on the
-checkout. By default, it uses the checkout containing the script. A standalone copy of
-the script uses a ``deepToolsFlex`` directory beside it and clones the repository there
-if needed. ``--repo-dir`` takes precedence over ``DEEPTOOLS_FLEX_REPO_DIR``. Relative
-overrides resolve from the directory where you invoke the script. The stored checkout
-path is absolute.
+checkout. By default, it uses the parent of the script's directory. Use ``--repo-dir``
+when running a copy of the script outside the checkout. ``--repo-dir`` takes precedence
+over ``DEEPTOOLS_FLEX_REPO_DIR``. Relative overrides resolve from the directory where
+you invoke the script. The stored checkout path is absolute.
 For an existing checkout, switch to the requested branch explicitly before running
 the installer. A detached HEAD or tracked local changes are rejected.
 
@@ -62,12 +61,15 @@ fast-forward-only pull in the checkout saved at installation. If the checkout re
 differs from the last successful install, the updater rebuilds and installs the package.
 This includes Python-only changes and revisions with the same package version. Use
 ``--reinstall`` to force installation, or ``--repo``, ``--remote``, and ``--branch`` to
-override configured values. Pip can reinstall dependencies when forcing installation.
+override configured values. The updater builds a wheel and reinstalls only deepToolsFlex
+when its dependency declarations match the installed package. If they differ, pip also
+resolves dependencies.
 The requested branch must match the checked-out branch. The updater pulls that
 branch from the selected remote and refuses tracked local changes. A per-environment
-checkpoint records successful updates so a failed rebuild is retried on the next
-invocation, even if there are no new commits. Older installs without a checkpoint
-rebuild once to establish it.
+checkpoint records the checkout and revision last installed successfully, so switching
+checkouts triggers an install even when both have the same commit. A failed rebuild is
+retried on the next invocation, even if there are no new commits. Older installs without
+a checkpoint rebuild once to establish it.
 
 To migrate an existing editable install, activate its environment and run
 ``deepToolsFlex update``. If the first invocation used the older updater to pull the new
