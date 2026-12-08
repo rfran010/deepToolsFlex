@@ -3,7 +3,9 @@ set -euo pipefail
 
 ENV_NAME="${DEEPTOOLS_FLEX_ENV_NAME:-deeptools-flex}"
 REPO_URL="${DEEPTOOLS_FLEX_REPO_URL:-https://github.com/rfran010/deepToolsFlex.git}"
-REPO_DIR="${DEEPTOOLS_FLEX_REPO_DIR:-$PWD/deepToolsFlex}"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(dirname -- "$SCRIPT_DIR")"
+REPO_DIR="${DEEPTOOLS_FLEX_REPO_DIR:-$REPO_ROOT}"
 BRANCH="${DEEPTOOLS_FLEX_BRANCH:-}"
 PYTHON_VERSION="${DEEPTOOLS_FLEX_PYTHON:-3.12}"
 CONDA_EXE_NAME="${CONDA_EXE:-conda}"
@@ -11,6 +13,7 @@ EXTRA_PACKAGES="${DEEPTOOLS_FLEX_CONDA_PACKAGES:-}"
 
 usage() {
     echo "Usage: $0 [--env NAME] [--repo-url URL] [--repo-dir PATH] [--branch NAME] [--python VERSION] [--packages 'PKG ...']"
+    echo "Checkout defaults to DEEPTOOLS_FLEX_REPO_DIR or the parent of the script directory."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -68,12 +71,19 @@ ENV_PREFIX="$("$CONDA_EXE_NAME" run -n "$ENV_NAME" python -c 'import sys; print(
     LIBCLANG_PATH="$ENV_PREFIX/lib" \
     OPENSSL_NO_VENDOR="1" \
     OPENSSL_DIR="$ENV_PREFIX"
-"$CONDA_EXE_NAME" run -n "$ENV_NAME" python -m pip install -e "$REPO_DIR"
+REVISION="$(git -C "$REPO_DIR" rev-parse HEAD)"
+"$CONDA_EXE_NAME" run -n "$ENV_NAME" python -m pip install "$REPO_DIR"
 
 # Record a successful initial installation for the updater.
 "$CONDA_EXE_NAME" run -n "$ENV_NAME" python -c \
-    'from deeptools.update import _checkout_path, _git, _record_revision, _state_path; import sys; repo = _checkout_path(sys.argv[1]); _record_revision(_state_path(repo), _git(repo, "rev-parse", "HEAD"))' \
-    "$REPO_DIR"
+    'import sys
+from deeptools import update
+repo = update._checkout_path(sys.argv[1])
+if hasattr(update, "_record_install"):
+    update._record_install(repo, sys.argv[2])
+else:
+    update._record_revision(update._state_path(repo), sys.argv[2])' \
+    "$REPO_DIR" "$REVISION"
 
 echo "Installed deepToolsFlex in conda environment '$ENV_NAME'."
 echo "Activate with: conda activate $ENV_NAME"

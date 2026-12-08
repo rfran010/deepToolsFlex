@@ -59,7 +59,7 @@ Each tool should be called by its own name as in the following example:
 
 [Miscellaneous]
     computeMatrixOperations Modifies the output of computeMatrix in a variety of ways.
-    deepToolsFlex update    Updates the configured editable checkout and rebuilds when needed.
+    deepToolsFlex update    Updates the configured checkout and installs the new revision.
 
 
 For more information see the documentation included with the deepToolsFlex repository.
