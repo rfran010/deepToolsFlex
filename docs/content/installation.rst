@@ -3,11 +3,13 @@ Installing and updating deepToolsFlex
 
 The recommended installation is an editable checkout in a dedicated conda environment.
 This exposes Python edits immediately while retaining the compiler needed for Rust changes.
+Do not install official deepTools and deepToolsFlex into the same environment: both
+provide the ``deeptools`` namespace, compiled extension, and tool executables.
 
 Automated installation
 ----------------------
 
-For the eventual public repository:
+For the public repository:
 
 .. code:: bash
 
@@ -28,6 +30,8 @@ The script creates ``deeptools-flex`` with Python, pip, Rust, maturin, libclang/
 HTSlib, zlib, OpenSSL, and pkg-config. It stores the checkout, remote, branch, and build
 variables through ``conda env config vars``, then runs ``python -m pip install -e``.
 The stored checkout path is absolute, including when ``--repo-dir`` is relative.
+For an existing checkout, switch to the requested branch explicitly before running
+the installer. A detached HEAD or tracked local changes are rejected.
 
 Installer configuration
 ^^^^^^^^^^^^^^^^^^^^^^^
@@ -55,6 +59,11 @@ and older installs with a relative saved path, the updater uses the checkout sup
 imported package. Editable Python changes require no rebuild. Changes to Rust sources, Cargo files, or
 ``pyproject.toml`` trigger ``python -m pip install -e`` automatically. Use ``--reinstall``
 to force this, or ``--repo``, ``--remote``, and ``--branch`` to override configured values.
+The requested branch must match the checked-out branch. The updater pulls that
+branch from the selected remote and refuses tracked local changes. A per-environment
+checkpoint records successful updates so a failed rebuild is retried on the next
+invocation, even if there are no new commits. Older installs without a checkpoint
+rebuild once to establish it.
 
 Manual equivalent
 -----------------

@@ -17,6 +17,9 @@ option interactions, and templates. Upstream documentation remains where still a
 
 ## Recommended installation
 
+Install deepToolsFlex in a separate environment from official deepTools. Both
+provide the `deeptools` Python namespace, compiled extension, and tool executables.
+
 ```bash
 git clone https://github.com/rfran010/deepToolsFlex.git
 cd deepToolsFlex
@@ -33,7 +36,9 @@ bash scripts/install_deeptools_flex.sh --repo-dir "$PWD"
 ```
 
 Update the configured editable checkout with `deepToolsFlex update`. Python-only changes
-become active directly; the updater reinstalls when Rust, Cargo, or build metadata changed.
+become active directly; the updater reinstalls when Rust, Cargo, or build metadata changes.
+A failed rebuild can be retried by running the updater again, or with
+`deepToolsFlex update --reinstall`.
 
 See the complete [installation guide](docs/content/installation.rst), including installer
 configuration and alternative Pixi usage. Original upstream methods are retained in the
