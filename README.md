@@ -1,9 +1,5 @@
 # deepToolsFlex
 
-**Current release:** `4.1.0+flex.1`
-
-Versions follow `X.Y.Z+flex.N`, where `X.Y.Z` identifies the upstream deepTools version and `N` identifies the deepToolsFlex revision.
-
 deepToolsFlex is a customized deepTools 4.1.0 fork for flexible stranded-signal analysis,
 replicate-aware matrix generation, configurable transformations, and compatible classic
 plot rendering. Existing deepTools command names and matrix workflows remain available.
@@ -51,8 +47,10 @@ configuration and alternative Pixi usage. Original upstream methods are retained
 ## Compatibility and citation
 
 The `deeptools` Python import namespace and original executable names remain compatible.
-The shared help page is available as `deeptools --help`, `deepTools --help`,
-`deepToolsFlex --help`, `deeptools-flex --help`, or `deeptoolsflex --help`.
+The shared help page is available as `deepTools --help` or `deepToolsFlex --help`.
+
+*__Important:__* Install deepToolsFlex in a separate environment from official deepTools. Both packages share the same Python import namespace and executable names, and installing them in the same environment may result in conflicts, overwritten files, or unexpected behavior.
+
 
 Please cite the upstream work on which this development version is based:
 
@@ -62,4 +60,7 @@ Please cite the upstream work on which this development version is based:
   analysis.* Nucleic Acids Research 44:W160–W165 (2016). PMID: 27079975.
   DOI: 10.1093/nar/gkw257.
 
-Also record the deepToolsFlex commit used for customized analyses.
+
+You can also record the deepToolsFlex commit/version used for customized analyses.
+
+Versions follow `X.Y.Z+flex.N`, where `X.Y.Z` identifies the upstream deepTools version and `N` identifies the deepToolsFlex revision.
