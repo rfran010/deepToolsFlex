@@ -2,11 +2,10 @@
 
 use crate::covcalc::Scalingregions;
 use itertools::Itertools;
-use std::collections::HashMap;
 
 pub fn header_matrix(
     scale_regions: &Scalingregions,
-    regionsizes: &HashMap<String, u32>,
+    region_counts: &[u32],
     sortregions: &str,
     sortusing: &str,
 ) -> String {
@@ -108,20 +107,24 @@ pub fn header_matrix(
             .join(",")
     ));
     headstr.push_str(&format!(
-        "\"group_labels\":[\"{}\"],",
-        scale_regions.regionlabels.join("\",\"")
+        "\"group_labels\":[{}],",
+        scale_regions
+            .regionlabels
+            .iter()
+            .map(|label| format!("\"{}\"", label.replace('\\', "\\\\").replace('"', "\\\"")))
+            .join(",")
     ));
     // Get cumulative sizes of regions
     let mut groupbounds: Vec<u32> = Vec::new();
     groupbounds.push(0);
     let mut cumsum: u32 = 0;
-    for regionlabel in scale_regions.regionlabels.iter() {
-        cumsum += regionsizes.get(regionlabel).unwrap_or_else(|| {
-            panic!(
-                "Region label '{}' not found in regionsizes map",
-                regionlabel
-            )
-        });
+    assert_eq!(
+        region_counts.len(),
+        scale_regions.regionlabels.len(),
+        "Region count and label lengths differ"
+    );
+    for count in region_counts {
+        cumsum += count;
         groupbounds.push(cumsum);
     }
     let groupbounds = format!(
@@ -138,6 +141,31 @@ pub fn header_matrix(
     headstr.push_str(&format!(
         "\"sample_labels\":[\"{}\"],",
         scale_regions.bwlabels.join("\",\"")
+    ));
+    headstr.push_str(&format!(
+        "\"sample_kinds\":[\"{}\"],",
+        scale_regions.sample_kinds.join("\",\"")
+    ));
+    headstr.push_str(&format!(
+        "\"sample_parent_indices\":[{}],",
+        scale_regions.sample_parent_indices.iter().join(",")
+    ));
+    headstr.push_str(&format!(
+        "\"sample_group_indices\":[{}],",
+        scale_regions.sample_group_indices.iter().join(",")
+    ));
+    headstr.push_str(&format!(
+        "\"replicate_summary\":\"{}\",\"strand_summary\":\"{}\",\"absolute_values\":\"{}\",",
+        scale_regions.replicate_summary,
+        scale_regions.strand_summary,
+        scale_regions.absolute_values
+    ));
+    headstr.push_str(&format!(
+        "\"antisense_negated\":{},\"transform\":\"{}\",\"transform_pseudocount\":\"{}\",\"transform_scope\":\"{}\",",
+        scale_regions.antisense_negated,
+        scale_regions.transform,
+        scale_regions.transform_pseudocount,
+        scale_regions.transform_scope
     ));
     // Get cumulative sizes for sample boundaries
     let colsize_per_sample = scale_regions.cols_expected / scale_regions.bwfiles;

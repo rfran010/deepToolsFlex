@@ -19,6 +19,8 @@ If you are not familiar with BAM, bedGraph and bigWig formats, you can read up o
 Usage hints
 ^^^^^^^^^^^^
 
+Output signal can be transformed before the bedGraph or bigWig is written with ``--transform log2``, ``log10``, ``zscore``, or ``minmax`` (0--100). Log transforms support ``--transform-pseudocount none``, ``auto`` (half the smallest positive finite value), or a non-negative number. Transformations use absolute magnitudes and warn if the generated signal contains both signs. ``--transform none`` preserves the existing signed output behavior.
+
 * A smaller bin size value will result in a higher resolution of the coverage track but also in a larger file size.
 * The 1x normalization (RPGC) requires the input of a value for the **effective genome size**, which is the mappable part of the reference genome. Of course, this value is species-specific. The command line help of this tool offers suggestions for a number of model species.
 * It might be useful for some studies to exclude certain chromosomes in order to avoid biases, e.g. chromosome X, as male mice contain a pair of each autosome, but usually only a single X chromosome.

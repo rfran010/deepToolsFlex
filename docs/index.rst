@@ -1,11 +1,12 @@
-=====================================================
-deepTools: *tools for exploring deep sequencing data*
-=====================================================
+deepToolsFlex: flexible tools for deep sequencing data
+======================================================
 
 .. image:: images/start_collage.png
 
-deepTools is a **suite of python tools** particularly developed for the
+deepToolsFlex is a customized deepTools 4.1.0 suite developed for the
 efficient analysis of high-throughput sequencing data, such as ChIP-seq, RNA-seq or MNase-seq.
+It retains upstream compatibility while adding stranded/replicate-aware matrices,
+transformations, flexible regions, classic plots, smart labels, and file-based configuration.
 
 There are 3 ways for using deepTools:
 
@@ -39,6 +40,8 @@ Contents:
    :maxdepth: 1
 
    content/installation
+   content/deeptoolsflex_features
+   content/legacy_installation
    content/list_of_tools
    content/advanced_features
    content/example_usage

@@ -116,7 +116,7 @@ def plot_correlation_args():
         action='store_true')
 
     optional.add_argument('--version', action='version',
-                          version='%(prog)s {}'.format(version('deeptools')))
+                          version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     group = parser.add_argument_group('Output optional options')
 

@@ -2,6 +2,8 @@ import os.path
 import tempfile
 from os import unlink
 
+import pytest
+
 import deeptools.bigwigAverage as bwAve
 
 ROOT = os.path.dirname(os.path.abspath(__file__)) + "/test_data/"
@@ -43,6 +45,21 @@ def test_bigwigAverage():
         resp = _foo.readlines()
     expected = ['3R\t0\t50\t0\n', '3R\t50\t100\t0.5\n', '3R\t100\t150\t1\n', '3R\t150\t200\t1.5\n']
     assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+    unlink(outfile)
+
+
+def test_bigwigAverage_minmax_transform():
+    _, outfile = tempfile.mkstemp(suffix=".bg")
+    args = (
+        f"--bigwigs {BIGWIG_A} {BIGWIG_B} -o {outfile} "
+        "--outFileFormat bedgraph --transform minmax"
+    ).split()
+    bwAve.main(args)
+    with open(outfile) as handle:
+        values = [float(line.split()[3]) for line in handle]
+    assert values == pytest.approx(
+        [0.0, 100.0 / 3.0, 200.0 / 3.0, 100.0], abs=5e-5
+    )
     unlink(outfile)
 
 

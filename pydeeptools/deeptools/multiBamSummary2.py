@@ -42,7 +42,7 @@ A detailed sub-commands help is available by typing:
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {}".format(version("deeptools")),
+        version="%(prog)s {}".format(version("deepToolsFlex")),
     )
     subparsers = parser.add_subparsers(
         title="commands",

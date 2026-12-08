@@ -49,6 +49,8 @@ pub fn r_bamcompare(
     supregion: &str,
     verbose: bool,
     collapse: bool,
+    transform: &str,
+    transform_pseudocount: &str,
 ) -> PyResult<()> {
     let ispe1 = bam_ispaired(bamifile1);
     let ispe2 = bam_ispaired(bamifile2);
@@ -401,7 +403,14 @@ pub fn r_bamcompare(
     } else {
         Box::new(raw_lines)
     };
-    write_covfile(lines, ofile, ofiletype, chromsizes)?;
+    write_covfile(
+        lines,
+        ofile,
+        ofiletype,
+        chromsizes,
+        transform,
+        transform_pseudocount,
+    )?;
     Ok(())
 }
 

@@ -20,6 +20,7 @@
             --bam one.bam
             --outFileName '$outFileName'
             --outFileFormat '$outFileFormat'
+            @TRANSFORM_OPTIONS@
 
             --binSize $binSize
 
@@ -96,6 +97,7 @@
             <option value="bedgraph">bedgraph</option>
         </param>
         <expand macro="region_limit_operation"/>
+        <expand macro="transform_options"/>
 
         <expand macro="advancedOpt_scaffold">
             <expand macro="scaleFactor"/>

@@ -145,7 +145,7 @@ def plotCorrelationArgs():
                           action='store_true')
 
     optional.add_argument('--version', action='version',
-                          version='%(prog)s {}'.format(version('deeptools')))
+                          version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     optional.add_argument('--ggplot',
                           help='Use the ggplot theme for figures.',

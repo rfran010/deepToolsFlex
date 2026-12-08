@@ -11,6 +11,7 @@
             @THREADS@
             --matrixFile '$matrixFile'
             --outFileName '$outFileName'
+            @TRANSFORM_OPTIONS@
 
             #if $output.showOutputSettings == "yes"
                 --plotFileFormat '$output.outFileFormat'
@@ -32,6 +33,8 @@
             --interpolationMethod '$interpolationMethod'
 
             #if $advancedOpt.showAdvancedOpt == "yes"
+                $advancedOpt.classicView
+                --truncateLabels '$advancedOpt.truncateLabels'
                 #if $advancedOpt.sortRegions:
                     --sortRegions '$advancedOpt.sortRegions'
                 #end if
@@ -96,6 +99,7 @@
     </command>
     <inputs>
         <expand macro="matrixFile" />
+        <expand macro="transform_options"/>
 
         <expand macro="input_graphic_output_settings">
             <expand macro="input_image_file_format" />
@@ -111,6 +115,18 @@
             <option value="gaussian">gaussian</option>
         </param>
         <expand macro="advancedOpt_scaffold">
+            <param argument="--classicView" type="boolean"
+                truevalue="--classicView" falsevalue="" checked="false"
+                label="Use classic deepTools 3.5.6 rendering"
+                help="Restores v3 label, tick, profile color, legend, and tight-canvas behavior while retaining current matrix compatibility." />
+            <param argument="--truncateLabels" type="select"
+                label="Truncate long sample and region labels"
+                help="Limits scale with panel dimensions: 16 characters per 4 cm before the ellipsis. Smart extracts shared file-name structure and displays only the unique components for subsequent labels.">
+                <option value="always" selected="true">always</option>
+                <option value="auto">auto, only for crowded or undersized panels</option>
+                <option value="smart">smart, extract shared file structure</option>
+                <option value="never">never</option>
+            </param>
             <expand macro="sortRegions" />
             <expand macro="sortUsing" />
             <expand macro="sortUsingSamples" />

@@ -6,7 +6,8 @@ import numpy as np
 from deeptools import matplotlib_defaults  # noqa: F401
 
 
-def plot_single(ax, ma, average_type, color, label, plot_type='lines'):
+def plot_single(ax, ma, average_type, color, label, plot_type='lines',
+                *, linestyle='-', band_alpha=0.2):
     """
     Adds a line to the plot in the given ax using the specified method
 
@@ -65,7 +66,7 @@ def plot_single(ax, ma, average_type, color, label, plot_type='lines'):
         x = np.arange(len(summary))
         if isinstance(color, np.ndarray):
             color = pltcolors.to_hex(color, keep_alpha=True)
-        ax.plot(x, summary, color=color, label=label, alpha=0.9, lw=0.8)
+        ax.plot(x, summary, color=color, label=label, alpha=0.9, lw=0.8, linestyle=linestyle)
         if plot_type == 'fill':
             ax.fill_between(x, summary, facecolor=color, alpha=0.6, edgecolor='none')
 
@@ -75,10 +76,9 @@ def plot_single(ax, ma, average_type, color, label, plot_type='lines'):
             else:
                 std = np.std(ma, axis=0)
 
-            alpha = 0.2
             # an alpha channel has to be added to the color to fill the area
             # between the mean (or median etc.) and the std or se
-            f_color = pltcolors.colorConverter.to_rgba(color, alpha)
+            f_color = pltcolors.colorConverter.to_rgba(color, band_alpha)
 
             ax.fill_between(x, summary, summary + std, facecolor=f_color, edgecolor='none')
             ax.fill_between(x, summary, summary - std, facecolor=f_color, edgecolor='none')

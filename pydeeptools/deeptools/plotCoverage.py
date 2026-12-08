@@ -43,7 +43,7 @@ detailed usage help:
                   'help: plotCoverage -h / plotCoverage --help\n')
 
     parser.add_argument('--version', action='version',
-                        version='%(prog)s {}'.format(version('deeptools')))
+                        version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     return parser
 

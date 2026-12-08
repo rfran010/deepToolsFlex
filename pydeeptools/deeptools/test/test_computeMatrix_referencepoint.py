@@ -1,3 +1,4 @@
+import argparse
 import gzip
 import json
 import math
@@ -6,10 +7,24 @@ import tempfile
 from typing import Any
 
 import numpy as np
+import pyBigWig
+import pytest
 
 import deeptools.computeMatrix2 as cm
 
 ALLOWED_DELTA = 1.0
+ADDITIONAL_SIGNAL_METADATA = {
+    "absolute_values",
+    "antisense_negated",
+    "replicate_summary",
+    "sample_group_indices",
+    "sample_kinds",
+    "sample_parent_indices",
+    "strand_summary",
+    "transform",
+    "transform_pseudocount",
+    "transform_scope",
+}
 ROOT = os.path.dirname(os.path.abspath(__file__)) + "/test_data/test_computematrix/"
 REGIONS_IN1 = ROOT + "input_computeMatrix_regions1.bed"
 REGIONS_IN2 = ROOT + "input_computeMatrix_regions2.bed"
@@ -88,7 +103,7 @@ def _compare_mat_gz(observed_file: str, expected_file: str) -> tuple[list[str], 
             header_differences.append(f"Missing key in observed: {key}")
         elif key not in exp_header:
             # scale-regions, no default has no 'startlabel' or 'endlabel' in json header
-            if key == 'startLabel' or key == 'endLabel':
+            if key in {'startLabel', 'endLabel'} | ADDITIONAL_SIGNAL_METADATA:
                 continue
             header_differences.append(f"Missing key in expected: {key}")
         else:
@@ -1121,3 +1136,466 @@ def test_compute_matrix_refpoint_gtfmgid():
 
     mat_match, mat_diffs = _compare_tab_files(outfile_mat, exp_mat)
     assert mat_match, f"matrix mismatch: {mat_diffs}"
+
+
+def test_signal_path_expansion_and_replicate_grouping(tmp_path):
+    for name in ("rep2.bw", "rep1.bw"):
+        (tmp_path / name).touch()
+
+    groups = cm._expand_signal_groups(
+        [f"{tmp_path}/rep*.bw,{tmp_path}/rep1.bw"],
+        "--signal",
+    )
+
+    assert groups == [[
+        str(tmp_path / "rep1.bw"),
+        str(tmp_path / "rep2.bw"),
+        str(tmp_path / "rep1.bw"),
+    ]]
+
+
+def test_signal_whole_sample_placeholder_is_allowed():
+    assert cm._expand_signal_groups(["none"], "--signal-minus") == [[]]
+
+
+def test_signal_placeholder_within_replicates_is_rejected():
+    with pytest.raises(argparse.ArgumentTypeError, match="whole-sample placeholder"):
+        cm._expand_signal_groups(
+            [f"{BIGWIG_IN1},none"],
+            "--signal-minus",
+        )
+
+
+def test_replicate_label_modes():
+    groups = [
+        [
+            "/tracks/RNA_NT_0H_RepT1.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_NT_0H_RepT3.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_NT_0H_RepT1.uniqMappers.plus.CPM.bw",
+            "/tracks/RNA_NT_0H_RepT3.uniqMappers.plus.CPM.bw",
+        ],
+        [
+            "/tracks/RNA_DOX_48H_RepT1.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_DOX_48H_RepT3.uniqMappers.minus.CPM.bw",
+            "/tracks/RNA_DOX_48H_RepT1.uniqMappers.plus.CPM.bw",
+            "/tracks/RNA_DOX_48H_RepT3.uniqMappers.plus.CPM.bw",
+        ],
+    ]
+    assert cm.build_replicate_labels(groups, "first")[0] == (
+        "RNA_NT_0H_RepT1.uniqMappers.minus.CPM"
+    )
+    assert cm.build_replicate_labels(groups, "last")[0] == (
+        "RNA_NT_0H_RepT3.uniqMappers.plus.CPM"
+    )
+    assert cm.build_replicate_labels(groups, "seq") == ["Sample1", "Sample2"]
+    assert cm.build_replicate_labels(groups, "common") == [
+        "RNA_NT_0H_uniqMappers_CPM_bw",
+        "RNA_DOX_48H_uniqMappers_CPM_bw",
+    ]
+    assert cm.build_replicate_labels(groups, "merge")[0] == (
+        "RNA_NT_0H_RepT1+RepT3_uniqMappers_minus+plus_CPM_bw"
+    )
+    assert cm.build_replicate_labels(groups, "smart") == ["NT_0H", "DOX_48H"]
+    assert cm.build_replicate_labels(groups, "auto") == ["NT_0H", "DOX_48H"]
+    concatenated = cm.build_replicate_labels(groups, "cat")[0]
+    assert "RNA_NT_0H_RepT1.uniqMappers.minus.CPM" in concatenated
+    assert "+RNA_NT_0H_RepT3.uniqMappers.minus.CPM" in concatenated
+
+
+def test_explicit_sample_labels_override_replicate_label_mode(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicate-labels", "seq",
+        "--samplesLabel", "chosen-label",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.samplesLabel == ["chosen-label"]
+
+
+def test_replicate_summary_none_expands_unstranded_samples_and_labels(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}", BIGWIG_IN3,
+        "--replicateSummary", "none", "--replicateLabels", "seq",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal == [[BIGWIG_IN1], [BIGWIG_IN2], [BIGWIG_IN3]]
+    assert args.sample_group_indices == [0, 0, 1]
+    assert args.samplesLabel == ["Sample1", "Sample2", "Sample3"]
+
+    labelled = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}", BIGWIG_IN3,
+        "--replicateSummary", "none", "--samplesLabel", "RNA", "PRO",
+        "-o", str(tmp_path / "labelled.gz"),
+    ])
+    assert labelled.samplesLabel == ["RNA_rep1", "RNA_rep2", "PRO"]
+
+
+def test_replicate_summary_none_pairs_stranded_replicates_by_position(
+        tmp_path, capsys):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signalPlus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signalMinus", BIGWIG_IN3,
+        "--replicateSummary", "none", "--samplesLabel", "RNA",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_plus == [[BIGWIG_IN1], [BIGWIG_IN2]]
+    assert args.signal_minus == [[BIGWIG_IN3], []]
+    assert args.sample_group_indices == [0, 0]
+    assert args.samplesLabel == ["RNA_rep1", "RNA_rep2"]
+    assert "2 plus replicates and 1 minus replicates" in capsys.readouterr().err
+
+
+def test_replicate_summary_none_rejects_variation(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cm.process_args([
+            "reference-point", "-R", REGIONS_IN1,
+            "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+            "--replicateSummary", "none", "--replicateVariation", "sd",
+            "-o", str(tmp_path / "matrix.gz"),
+        ])
+    assert "each replicate is an independent sample" in capsys.readouterr().err
+
+
+def test_camel_case_signal_processing_aliases(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signalPlus", BIGWIG_IN1,
+        "--signalMinus", BIGWIG_IN2,
+        "--replicateSummary", "sum",
+        "--strandSummary", "mean",
+        "--absolutelyNot",
+        "--noNegation",
+        "--replicateVariation", "none",
+        "--replicateLabels", "seq",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_plus == [[BIGWIG_IN1]]
+    assert args.signal_minus == [[BIGWIG_IN2]]
+    assert args.replicate_summary == "sum"
+    assert args.strand_summary == "mean"
+    assert args.absolute_values == "never"
+    assert args.no_negation
+    assert args.replicate_variation == "none"
+    assert args.replicate_labels == "seq"
+
+    absolute_args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", BIGWIG_IN1,
+        "--absoluteValues", "always",
+        "-o", str(tmp_path / "absolute-matrix.gz"),
+    ])
+    assert absolute_args.absolute_values == "always"
+
+
+def test_file_parameters_with_replicates_labels_and_plot_columns(tmp_path):
+    manifest = tmp_path / "signals.tsv"
+    manifest.write_text(
+        "signal-minus\tsignal-plus\tsamplesLabel\tscaleGroups\n"
+        f"{BIGWIG_IN1},{BIGWIG_IN2}\t{BIGWIG_IN1},{BIGWIG_IN2}\tRNA_NT\tRNA\n"
+        f"{BIGWIG_IN1},{BIGWIG_IN2}\t{BIGWIG_IN1},{BIGWIG_IN2}\tRNA_DOX48\tRNA\n"
+        f"{BIGWIG_IN1},{BIGWIG_IN2}\t{BIGWIG_IN1},{BIGWIG_IN2}\tPS_NT\tPS\n"
+        f"{BIGWIG_IN1},{BIGWIG_IN2}\t{BIGWIG_IN1},{BIGWIG_IN2}\tPS_DOX48\tPS\n"
+    )
+    regions_manifest = tmp_path / "regions.tsv"
+    regions_manifest.write_text(
+        "regions\tregionsLabel\tupstream\tdownstream\treferencePoint\t"
+        "sortRegions\tbinSize\tsortUsingSamples\tsortUsing\n"
+        f"{REGIONS_IN1}\tSelectedGenes\t1000\t1000\tTSS\t"
+        "descend\t2\t1\tmean\n"
+    )
+    args = cm.process_args([
+        "reference-point",
+        "--sense", "--antisense",
+        "--fileParameters", str(manifest), str(regions_manifest),
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_minus == [[BIGWIG_IN1, BIGWIG_IN2]] * 4
+    assert args.signal_plus == [[BIGWIG_IN1, BIGWIG_IN2]] * 4
+    assert args.samplesLabel == ["RNA_NT", "RNA_DOX48", "PS_NT", "PS_DOX48"]
+    assert args.regionsFileName == [REGIONS_IN1]
+    assert args.beforeRegionStartLength == 1000
+    assert args.afterRegionStartLength == 1000
+    assert args.referencePoint == "TSS"
+    assert args.sortRegions == "descend"
+    assert args.binSize == 2
+
+
+def test_compute_matrix_stores_manifest_region_labels(tmp_path):
+    output = str(tmp_path / "matrix.gz")
+    labels = ['Down "genes"', "Up \\ genes"]
+    manifest = tmp_path / "regions.tsv"
+    manifest.write_text(
+        f"regionsFileName\tregionsLabel\n{REGIONS_IN1}\t{labels[0]}\n{REGIONS_IN2}\t{labels[1]}\n"
+    )
+    cm.main([
+        "reference-point", "--fileParameters", str(manifest), "--signal", BIGWIG_IN1,
+        "-b", "10", "-a", "10", "--binSize", "10", "-o", output,
+    ])
+    header, data = _parse_mat_gz(output)
+    assert header["group_labels"] == labels
+    start, boundary, end = header["group_boundaries"]
+    assert start == 0 < boundary < end == len(data)
+
+
+def test_compute_matrix_sorts_region_groups_with_duplicate_labels(tmp_path):
+    output = str(tmp_path / "matrix.gz")
+    cm.main([
+        "reference-point", "--regions", REGIONS_IN1, REGIONS_IN2,
+        "--regionsLabel", "Genes", "Genes", "--signal", BIGWIG_IN1,
+        "-b", "10", "-a", "10", "--binSize", "10",
+        "--sortRegions", "descend", "-o", output,
+    ])
+    header, data = _parse_mat_gz(output)
+    assert header["group_labels"] == ["Genes", "Genes"]
+    start, boundary, end = header["group_boundaries"]
+    assert start == 0 < boundary < end == len(data)
+
+
+def test_regions_alias_uses_regions_file_destination(tmp_path):
+    args = cm.process_args([
+        "reference-point", "--regions", REGIONS_IN1,
+        "--signal", BIGWIG_IN1,
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.regionsFileName == [REGIONS_IN1]
+
+
+def test_auto_replicate_labels_are_generated_before_rust(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.samplesLabel == ["input_computeMatrix_bw1+bw2"]
+
+
+def test_unequal_strand_replicates_warn_but_are_allowed(capsys, tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal-plus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signal-minus", BIGWIG_IN1,
+        "--replicate-summary", "sum",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert len(args.signal_plus[0]) == 2
+    assert len(args.signal_minus[0]) == 1
+    warning = capsys.readouterr().err
+    assert "2 plus replicates and 1 minus replicates" in warning
+    assert "weight replicate sums" in warning
+
+
+def test_variation_allows_absent_strand_placeholder(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal-plus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signal-minus", "none",
+        "--sense", "--replicate-variation", "sd",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.signal_minus == [[]]
+
+
+def test_combined_variation_counts_plus_and_minus_as_independent_observations(tmp_path):
+    args = cm.process_args([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signal-plus", BIGWIG_IN1,
+        "--signal-minus", BIGWIG_IN2,
+        "--replicate-variation", "sd",
+        "-o", str(tmp_path / "matrix.gz"),
+    ])
+    assert args.replicate_variation == "sd"
+
+
+@pytest.mark.parametrize("missing_as_zero", [False, True])
+def test_compute_matrix_handles_missing_chromosome_in_later_track(tmp_path, capfd, missing_as_zero):
+    regions = tmp_path / "regions.bed"
+    regions.write_text("chrM\t20\t30\tfirst\t0\t+\nchrM\t40\t50\tsecond\t0\t+\n"
+                       "chr1\t20\t30\tthird\t0\t+\n")
+    tracks = []
+    for name, chromosomes in [("complete", ["chr1", "chrM"]), ("partial", ["chr1"])]:
+        path = str(tmp_path / f"{name}.bw")
+        with pyBigWig.open(path, "w") as track:
+            track.addHeader([(chrom, 100) for chrom in chromosomes])
+            for chrom in chromosomes:
+                track.addEntries([chrom], [0], ends=[100], values=[2.0])
+        tracks.append(path)
+    output = str(tmp_path / "matrix.gz")
+    args = [
+        "reference-point", "-R", str(regions), "-S", *tracks,
+        "-b", "0", "-a", "10", "--binSize", "10", "--sortRegions", "keep", "-o", output,
+    ]
+    if missing_as_zero:
+        args.append("--missingDataAsZero")
+
+    cm.main(args)
+
+    _, data = _parse_mat_gz(output)
+    missing = 0.0 if missing_as_zero else np.nan
+    np.testing.assert_allclose(data, [[2.0, missing], [2.0, missing], [2.0, 2.0]])
+    assert capfd.readouterr().err.count("Chromosome 'chrM' is absent") == 1
+
+
+def test_compute_matrix_replicate_mean_and_sd():
+    _, legacy_file = tempfile.mkstemp(suffix=".gz")
+    _, signal_file = tempfile.mkstemp(suffix=".gz")
+    _, variation_file = tempfile.mkstemp(suffix=".gz")
+
+    common = f"""
+    reference-point --regionsFileName {REGIONS_IN1}
+    -b 20 -a 20 --binSize 10
+    """.split()
+    cm.main(common + ["-S", BIGWIG_IN1, BIGWIG_IN2, "-o", legacy_file])
+    cm.main(common + [
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicate-variation", "sd",
+        "--outFileNameVariation", variation_file,
+        "-o", signal_file,
+    ])
+
+    legacy_header, legacy_data = _parse_mat_gz(legacy_file)
+    signal_header, signal_data = _parse_mat_gz(signal_file)
+    variation_header, variation_data = _parse_mat_gz(variation_file)
+    assert variation_header["sample_labels"] == signal_header["sample_labels"]
+    bins = legacy_header["sample_boundaries"][1]
+    for legacy_row, signal_row, variation_row in zip(
+        np.asarray(legacy_data), np.asarray(signal_data), np.asarray(variation_data)
+    ):
+        replicates = np.stack((legacy_row[:bins], legacy_row[bins:]), axis=0)
+        valid = np.isfinite(replicates)
+        counts = valid.sum(axis=0)
+        totals = np.where(valid, replicates, 0.0).sum(axis=0)
+        expected_signal = np.divide(
+            totals,
+            counts,
+            out=np.full(bins, np.nan),
+            where=counts > 0,
+        )
+        expected_variation = np.full(bins, np.nan)
+        both = counts == 2
+        expected_variation[both] = np.abs(
+            replicates[0, both] - replicates[1, both]
+        ) / np.sqrt(2.0)
+        np.testing.assert_allclose(signal_row, expected_signal, equal_nan=True)
+        np.testing.assert_allclose(variation_row, expected_variation, equal_nan=True)
+
+
+def test_compute_matrix_replicate_sum():
+    _, legacy_file = tempfile.mkstemp(suffix=".gz")
+    _, signal_file = tempfile.mkstemp(suffix=".gz")
+    common = f"""
+    reference-point --regionsFileName {REGIONS_IN1}
+    -b 20 -a 20 --binSize 10
+    """.split()
+    cm.main(common + ["-S", BIGWIG_IN1, "-o", legacy_file])
+    cm.main(common + [
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN1}",
+        "--replicate-summary", "sum",
+        "-o", signal_file,
+    ])
+
+    _, legacy_data = _parse_mat_gz(legacy_file)
+    _, signal_data = _parse_mat_gz(signal_file)
+    np.testing.assert_allclose(
+        np.asarray(signal_data),
+        np.asarray(legacy_data) * 2,
+        equal_nan=True,
+    )
+
+
+def test_compute_matrix_replicate_none_matches_space_separated_samples(tmp_path):
+    legacy_file = str(tmp_path / "legacy.gz")
+    signal_file = str(tmp_path / "signal.gz")
+    common = [
+        "reference-point", "--regionsFileName", REGIONS_IN1,
+        "-b", "20", "-a", "20", "--binSize", "10",
+    ]
+    cm.main(common + ["-S", BIGWIG_IN1, BIGWIG_IN2, "-o", legacy_file])
+    cm.main(common + [
+        "--signal", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicateSummary", "none", "--replicateLabels", "seq",
+        "-o", signal_file,
+    ])
+
+    _, legacy_data = _parse_mat_gz(legacy_file)
+    header, signal_data = _parse_mat_gz(signal_file)
+    np.testing.assert_allclose(signal_data, legacy_data, equal_nan=True)
+    assert header["sample_labels"] == ["Sample1", "Sample2"]
+    assert header["sample_parent_indices"] == [0, 1]
+    assert header["sample_group_indices"] == [0, 0]
+    assert header["replicate_summary"] == "none"
+
+
+def test_replicate_none_preserves_replicate_and_strand_metadata(tmp_path):
+    output = str(tmp_path / "stranded.gz")
+    cm.main([
+        "reference-point", "-R", REGIONS_IN1,
+        "--signalPlus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--signalMinus", f"{BIGWIG_IN1},{BIGWIG_IN2}",
+        "--replicateSummary", "none", "--samplesLabel", "RNA",
+        "--sense", "--antisense", "-b", "20", "-a", "20",
+        "--binSize", "10", "-o", output,
+    ])
+    header, _ = _parse_mat_gz(output)
+    assert header["sample_labels"] == [
+        "RNA_rep1_sense", "RNA_rep1_antisense",
+        "RNA_rep2_sense", "RNA_rep2_antisense",
+    ]
+    assert header["sample_parent_indices"] == [0, 0, 1, 1]
+    assert header["sample_group_indices"] == [0, 0, 0, 0]
+
+
+def test_compute_matrix_sense_and_antisense_are_separate_samples():
+    _, output_file = tempfile.mkstemp(suffix=".gz")
+    _, legacy_file = tempfile.mkstemp(suffix=".gz")
+    common = f"""
+    reference-point
+    --regionsFileName {REGIONS_IN1}
+    -b 20 -a 20 --binSize 10
+    """.split()
+    cm.main(common + ["-S", BIGWIG_IN1, BIGWIG_IN2, "-o", legacy_file])
+    args = f"""
+    reference-point
+    --regionsFileName {REGIONS_IN1}
+    --signal-plus {BIGWIG_IN1}
+    --signal-minus {BIGWIG_IN2}
+    --sense --antisense
+    --samplesLabel sample1
+    -b 20 -a 20 --binSize 10
+    -o {output_file}
+    """.split()
+    cm.main(args)
+
+    header, data = _parse_mat_gz(output_file)
+    legacy_header, legacy_data = _parse_mat_gz(legacy_file)
+    assert header["sample_labels"] == ["sample1_sense", "sample1_antisense"]
+    bins = legacy_header["sample_boundaries"][1]
+    with open(REGIONS_IN1) as regions_file:
+        strands = [line.rstrip().split("\t")[5] for line in regions_file]
+    for strand, row, legacy_row in zip(strands, np.asarray(data), np.asarray(legacy_data)):
+        plus = legacy_row[:bins]
+        minus = legacy_row[bins:]
+        sense = row[:bins]
+        antisense = row[bins:]
+        if strand == "-":
+            np.testing.assert_allclose(sense, np.abs(minus), equal_nan=True)
+            np.testing.assert_allclose(antisense, -plus, equal_nan=True)
+        else:
+            np.testing.assert_allclose(sense, plus, equal_nan=True)
+            np.testing.assert_allclose(antisense, -np.abs(minus), equal_nan=True)
+
+
+def test_replicate_variation_rejects_singletons():
+    _, output_file = tempfile.mkstemp(suffix=".gz")
+    args = f"""
+    reference-point
+    --regionsFileName {REGIONS_IN1}
+    --signal {BIGWIG_IN1}
+    --replicate-variation sem
+    -o {output_file}
+    """.split()
+    with pytest.raises(SystemExit):
+        cm.process_args(args)

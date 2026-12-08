@@ -12,8 +12,8 @@ bindings = "pyo3"
 features = ["python"]
 
 [project]
-name = "deeptools"
-version = "4.1.0"
+name = "deepToolsFlex"
+version = "4.1.0+flex.1"
 authors = [
     {name="Vivek Bhardwaj"},
     {name="Ward Deboutte"},
@@ -43,9 +43,11 @@ dependencies = [
     "matplotlib >= 3.10",
     "pysam >= 0.23",
     "pyBigWig >= 0.3",
-    "deeptoolsintervals >= 0.1"
+    "deeptoolsintervals >= 0.1",
+    "maturin",
+    "pyyaml >= 6.0",
 ]
-description = "Useful tools for exploring deep sequencing data."
+description = "A flexible deepTools 4 fork with stranded signals, transformations, configurable defaults, and bulk inputs."
 license = {file = "LICENSE.txt"}
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -72,9 +74,9 @@ docs = [
     "myst-parser >= 3.0.0",
 ]
 [project.urls]
-homepage = "https://pypi.python.org/pypi/deepTools/"
-documentation = "https://deeptools.readthedocs.io/en/latest/"
-repository = "https://github.com/deeptools/deepTools"
+homepage = "https://github.com/rfran010/deepToolsFlex"
+documentation = "https://github.com/rfran010/deepToolsFlex/tree/master/docs"
+repository = "https://github.com/rfran010/deepToolsFlex"
 
 [tool.setuptools]
 packages = ["deeptools"]
@@ -91,6 +93,10 @@ bigwigAverage = "deeptools.bigwigAverage:main"
 bigwigCompare = "deeptools.bigwigCompare:main"
 computeMatrixOperations = "deeptools.computeMatrixOperations:main"
 deeptools = "deeptools.deeptools_list_tools:main"
+deepTools = "deeptools.deeptools_list_tools:main"
+deepToolsFlex = "deeptools.deeptools_list_tools:main"
+deeptools-flex = "deeptools.deeptools_list_tools:main"
+deeptoolsflex = "deeptools.deeptools_list_tools:main"
 estimateReadFiltering = "deeptools.estimateReadFiltering:main"
 estimateScaleFactor = "deeptools.estimateScaleFactor:main"
 multiBigwigSummary = "deeptools.multiBigwigSummary:main"
@@ -109,7 +115,7 @@ multiBamSummary = "deeptools.multiBamSummary2:main"
 
 [tool.pixi.workspace]
 channels = ["conda-forge", "bioconda"]
-platforms = ["linux-64", "linux-aarch64", "osx-arm64", "osx-64"]
+platforms = ["linux-64", "osx-arm64", "osx-64"]
 [tool.pixi.dependencies]
 libclang = "<22"
 clangdev = "<22"
@@ -124,13 +130,13 @@ openssl = "*"
 pkg-config = "*"
 py-spy = "*"
 [tool.pixi.pypi-dependencies]
-deeptools = { path = ".", editable = true, extras = ['actions', 'docs'] }
+deeptoolsflex = { path = ".", editable = true, extras = ['actions', 'docs'] }
 [tool.pixi.activation.env]
 LIBCLANG_PATH = "$CONDA_PREFIX/lib"
 OPENSSL_NO_VENDOR = "1"
 OPENSSL_DIR = "$CONDA_PREFIX"
 [tool.pixi.tasks]
-build = "maturin develop --release"
+build = "maturin develop --release --skip-install"
 test = "pytest pydeeptools/deeptools/test/"
 docs = "sphinx-build -b html docs docs/_build/html -W --keep-going"
 ruff = "ruff check pydeeptools/ scripts/"
@@ -148,19 +154,9 @@ platforms = ["linux-64"]
 ucsc-facount = "*"
 khmer = "*"
 python = "3.*"
-[tool.pixi.feature.recipe]
-platforms = ["linux-64", "linux-aarch64", "osx-arm64", "osx-64"]
-[tool.pixi.feature.recipe.dependencies]
-bioconda-utils = "*"
-pyyaml = "*"
-[tool.pixi.feature.recipe.tasks]
-recipe-check = "python scripts/check_bioconda_recipe.py"
-recipe-fetch = { cmd = "mkdir -p .recipe && curl -fsSL $URL/meta.yaml -o .recipe/meta.yaml && curl -fsSL $URL/conda_build_config.yaml -o .recipe/conda_build_config.yaml", env = { URL = "https://raw.githubusercontent.com/bioconda/bioconda-recipes/master/recipes/deeptools" } }
-recipe-build = { cmd = "conda build --override-channels -c conda-forge -c bioconda -m $CONDA_PREFIX/conda_build_config.yaml {{ recipe }}", args = [{ arg = "recipe", default = ".recipe" }], depends-on = ["recipe-fetch"], env = { CONDA_CHANNEL_PRIORITY = "strict" } }
 
 [tool.pixi.environments]
 py312 = ["py312"]
 py313 = ["py313"]
 py314 = ["py314"]
 ess = { features = ["ess"], no-default-feature = true }
-recipe = { features = ["recipe"], no-default-feature = true }

@@ -1,9 +1,14 @@
 import argparse
+import glob
+import os
+import re
 import signal
 import sys
 from importlib.metadata import version
+from itertools import zip_longest
 
-from deeptools import parserCommon
+from deeptools import parserCommon, signal_transform
+from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.hp import r_computematrix
 from deeptools.parserCommon import existingFile, numberOfProcessors, writableFile
 
@@ -33,7 +38,7 @@ $ computeMatrix scale-regions --help
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {}".format(version("deeptools")),
+        version="%(prog)s {}".format(version("deepToolsFlex")),
     )
 
     subparsers = parser.add_subparsers(title="Commands", dest="command", metavar="")
@@ -72,14 +77,17 @@ $ computeMatrix scale-regions --help
         "<biwig file(s)> -R <bed file> -a 3000 -b 3000\n\n",
     )
 
+    add_config_arguments(parser)
     return parser
 
 
 def computeMatrixRequiredArgs(args=None):
     parser = argparse.ArgumentParser(add_help=False)
     required = parser.add_argument_group("Required arguments")
+    add_config_arguments(parser)
     required.add_argument(
         "--regionsFileName",
+        "--regions",
         "-R",
         metavar="File",
         help="File name or names, in BED or GTF format, containing "
@@ -92,16 +100,38 @@ def computeMatrixRequiredArgs(args=None):
     required.add_argument(
         "--scoreFileName",
         "-S",
-        help="bigWig file(s) containing "
-        "the scores to be plotted. Multiple files should be separated by spaced. BigWig "
-        "files can be obtained by using the bamCoverage "
+        help="BigWig files containing the scores to plot. Separate files with spaces; "
+        "each file is one sample. This is the legacy unstranded interface and cannot "
+        "be combined with --signal, --signalPlus, or --signalMinus. BigWig files can "
+        "be obtained by using the bamCoverage "
         "or bamCompare tools. More information about "
         "the bigWig file format can be found at "
         "http://genome.ucsc.edu/goldenPath/help/bigWig.html ",
         metavar="File",
         nargs="+",
         type=existingFile,
-        required=True,
+    )
+    required.add_argument(
+        "--signal",
+        nargs="+",
+        metavar="SAMPLE",
+        help="Unstranded signal samples. Each space-separated value is one sample; "
+        "comma-separated paths within a sample are replicates. Paths, ~, environment "
+        "variables, and glob patterns are expanded by computeMatrix. Cannot be combined "
+        "with --scoreFileName or stranded signal options.",
+    )
+    required.add_argument(
+        "--signal-plus", "--signalPlus",
+        nargs="+",
+        metavar="SAMPLE",
+        help="Plus-strand signal samples, with comma-separated replicates.",
+    )
+    required.add_argument(
+        "--signal-minus", "--signalMinus",
+        nargs="+",
+        metavar="SAMPLE",
+        help="Minus-strand signal samples, with comma-separated replicates. Values are "
+        "converted to their absolute value before merging or strand mapping.",
     )
     return parser
 
@@ -109,6 +139,14 @@ def computeMatrixRequiredArgs(args=None):
 def computeMatrixOutputArgs(args=None):
     parser = argparse.ArgumentParser(add_help=False)
     output = parser.add_argument_group("Output options")
+    output.add_argument(
+        "--outFileNameVariation",
+        help="Companion gzipped matrix containing per-bin replicate variation. If "
+        "--replicateVariation is enabled and this is omitted, '<outFileName>.variation.gz' "
+        "is used.",
+        metavar="FILE",
+        type=writableFile,
+    )
     output.add_argument(
         "--outFileName",
         "-out",
@@ -150,7 +188,7 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     optional.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {}".format(version("deeptools")),
+        version="%(prog)s {}".format(version("deepToolsFlex")),
     )
 
     if case == "scale-regions":
@@ -274,6 +312,58 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         )
 
     optional.add_argument(
+        "--replicate-summary", "--replicateSummary",
+        choices=["none", "mean", "sum"],
+        default="mean",
+        help="How comma-separated replicates are handled. None emits each replicate as "
+        "an independent sample; mean and sum combine them. The default is mean.",
+    )
+    optional.add_argument(
+        "--strand-summary", "--strandSummary",
+        choices=["mean", "sum"],
+        default="sum",
+        help="How summarized plus and minus signals are combined without sense/antisense. "
+        "The default sums strand magnitudes.",
+    )
+    optional.add_argument(
+        "--absolute-values", "--absoluteValues",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Interpret signal values as automatically detected magnitudes, force absolute "
+        "magnitudes, or preserve signed values.",
+    )
+    optional.add_argument(
+        "--absolutely-not", "--absolutelyNot",
+        action="store_true",
+        help="Alias for --absoluteValues never.",
+    )
+    optional.add_argument(
+        "--no-negation", "--noNegation",
+        action="store_true",
+        help="Do not negate antisense output values.",
+    )
+    optional.add_argument(
+        "--replicate-variation", "--replicateVariation",
+        choices=["none", "sd", "sem"],
+        default="none",
+        help="Optionally write a companion per-bin sample standard deviation (sd) or "
+        "standard error of the mean (sem) matrix across replicates.",
+    )
+    optional.add_argument(
+        "--sense",
+        action="store_true",
+        help="Map plus signal to plus-strand regions and minus signal to minus-strand regions.",
+    )
+    optional.add_argument(
+        "--antisense",
+        action="store_true",
+        help="Map plus signal to minus-strand regions and minus signal to plus-strand "
+        "regions. Values are emitted as negative signal.",
+    )
+
+    signal_transform.add_arguments(parser)
+
+    optional.add_argument(
         "--binSize",
         "-bs",
         help="Length, in bases, of the non-overlapping "
@@ -377,6 +467,11 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     )
 
     optional.add_argument(
+        "--regionsLabel",
+        nargs="+",
+        help="Save a label for each input region file in the output matrix.",
+    )
+    optional.add_argument(
         "--samplesLabel",
         help="Labels for the samples. This will then be passed to plotHeatmap and plotProfile. The "
         "default is to use the file name of the "
@@ -384,6 +479,13 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         "by spaces and quoted if a label itself"
         'contains a space E.g. --samplesLabel label-1 "label 2"  ',
         nargs="+",
+    )
+    optional.add_argument(
+        "--replicate-labels", "--replicateLabels",
+        choices=["first", "last", "seq", "cat", "merge", "smart", "common", "auto"],
+        default="auto",
+        help="How labels are generated from replicate file names when --samplesLabel is "
+        "not supplied. Auto uses smart labels; explicit sample labels are always preserved.",
     )
 
     optional.add_argument(
@@ -412,12 +514,266 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     return parser
 
 
+def _expand_signal_groups(values, option_name):
+    """Expand comma-separated replicate paths without relying on the shell."""
+    groups = []
+    for sample in values or []:
+        if sample.strip().lower() == "none":
+            groups.append([])
+            continue
+        paths = []
+        for raw_path in sample.split(","):
+            raw_path = raw_path.strip()
+            if raw_path.lower() == "none":
+                raise argparse.ArgumentTypeError(
+                    f"{option_name} only permits 'none' as a whole-sample placeholder"
+                )
+            if not raw_path:
+                raise argparse.ArgumentTypeError(
+                    f"{option_name} contains an empty replicate path in {sample!r}"
+                )
+            expanded = os.path.expandvars(os.path.expanduser(raw_path))
+            matches = sorted(glob.glob(expanded))
+            if not matches:
+                matches = [expanded]
+            for path in matches:
+                if not os.path.isfile(path):
+                    raise argparse.ArgumentTypeError(
+                        f"{option_name} replicate file does not exist: {path}"
+                    )
+                paths.append(os.path.abspath(path))
+        groups.append(paths)
+    return groups
+
+
+_SMART_LABEL_NOISE = {
+    "bam", "bdg", "bed", "bedgraph", "bedgrapg", "bg", "bigwig", "bw", "cpm", "cram",
+    "fc", "fpkm", "gz", "lfc", "log2fc", "log2foldchange", "normalized",
+    "rpkm", "rpm", "tpm", "uniqmapper", "uniqmappers", "uniquemapper",
+    "uniquemappers",
+}
+
+
+def _replicate_label_tokens(path):
+    """Return normalized structural tokens from a replicate path."""
+    return [
+        token for token in re.split(r"[._-]+", os.path.basename(path)) if token
+    ]
+
+
+def _replicate_stem(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _merge_replicate_tokens(paths):
+    token_lists = [_replicate_label_tokens(path) for path in paths]
+    merged = []
+    for position in zip_longest(*token_lists):
+        distinct = []
+        for token in position:
+            if token is not None and token not in distinct:
+                distinct.append(token)
+        if distinct:
+            merged.append("+".join(distinct))
+    return merged
+
+
+def _common_replicate_tokens(paths):
+    token_lists = [_replicate_label_tokens(path) for path in paths]
+    return [
+        position[0]
+        for position in zip_longest(*token_lists)
+        if position[0] is not None and all(token == position[0] for token in position)
+    ]
+
+
+def _normalize_smart_token(token):
+    alternatives = []
+    for alternative in token.split("+"):
+        if alternative.lower() in _SMART_LABEL_NOISE:
+            continue
+        alternative = re.sub(r"(?i)^rep(?:licate)?(?=.)", "", alternative)
+        if alternative and alternative not in alternatives:
+            alternatives.append(alternative)
+    return "+".join(alternatives)
+
+
+def _smart_replicate_labels(groups):
+    token_groups = [
+        [normalized for token in _merge_replicate_tokens(group)
+         if (normalized := _normalize_smart_token(token))]
+        for group in groups
+    ]
+    if len(token_groups) > 1 and any(len(group) > 1 for group in groups):
+        while all(tokens and tokens[0].lower() == token_groups[0][0].lower()
+                  for tokens in token_groups):
+            for tokens in token_groups:
+                tokens.pop(0)
+        while all(tokens and tokens[-1].lower() == token_groups[0][-1].lower()
+                  for tokens in token_groups):
+            for tokens in token_groups:
+                tokens.pop()
+    return ["_".join(tokens) or f"Sample{index}" for index, tokens in enumerate(token_groups, 1)]
+
+
+def _replicate_sample_groups(signal, signal_plus, signal_minus):
+    if signal:
+        return signal
+    sample_count = max(len(signal_plus), len(signal_minus))
+    return [
+        (signal_plus[index] if signal_plus else [])
+        + (signal_minus[index] if signal_minus else [])
+        for index in range(sample_count)
+    ]
+
+
+def _expand_replicates_as_samples(signal, signal_plus, signal_minus):
+    """Expand replicate groups into singleton samples and retain source-group indices."""
+    group_indices = []
+    if signal:
+        expanded = []
+        for group_index, group in enumerate(signal):
+            for path in group:
+                expanded.append([path])
+                group_indices.append(group_index)
+        return expanded, [], [], group_indices
+
+    expanded_plus = []
+    expanded_minus = []
+    sample_count = max(len(signal_plus), len(signal_minus))
+    for group_index in range(sample_count):
+        plus = signal_plus[group_index] if signal_plus else []
+        minus = signal_minus[group_index] if signal_minus else []
+        for replicate_index in range(max(len(plus), len(minus))):
+            expanded_plus.append(
+                [plus[replicate_index]] if replicate_index < len(plus) else [])
+            expanded_minus.append(
+                [minus[replicate_index]] if replicate_index < len(minus) else [])
+            group_indices.append(group_index)
+    return [], expanded_plus, expanded_minus, group_indices
+
+
+def _expand_explicit_replicate_labels(labels, group_indices):
+    """Expand one explicit biological label per source group into replicate labels."""
+    group_counts = {
+        group_index: group_indices.count(group_index)
+        for group_index in dict.fromkeys(group_indices)
+    }
+    occurrences = {group_index: 0 for group_index in group_counts}
+    expanded = []
+    for group_index in group_indices:
+        occurrences[group_index] += 1
+        label = labels[group_index]
+        if group_counts[group_index] > 1:
+            label = f"{label}_rep{occurrences[group_index]}"
+        expanded.append(label)
+    return expanded
+
+
+def build_replicate_labels(groups, mode):
+    """Build one biological sample label from each group of replicate paths."""
+    if mode == "auto":
+        mode = "smart"
+    if mode == "seq":
+        return [f"Sample{index}" for index in range(1, len(groups) + 1)]
+    if mode == "smart":
+        return _smart_replicate_labels(groups)
+
+    labels = []
+    for index, group in enumerate(groups, 1):
+        if not group:
+            labels.append(f"Sample{index}")
+        elif mode == "first":
+            labels.append(_replicate_stem(group[0]))
+        elif mode == "last":
+            labels.append(_replicate_stem(group[-1]))
+        elif mode == "cat":
+            labels.append("+".join(_replicate_stem(path) for path in group))
+        elif mode == "merge":
+            labels.append("_".join(_merge_replicate_tokens(group)))
+        elif mode == "common":
+            common = "_".join(_common_replicate_tokens(group))
+            labels.append(common or f"Sample{index}")
+        else:
+            raise ValueError(f"Unknown replicate label mode: {mode}")
+    return labels
+
+
 def process_args(args=None):
     parser = parse_arguments()
     if args is None and len(sys.argv) == 1:
         parser.print_help()
         sys.exit(0)
-    args = parser.parse_args(args)
+    args = parse_tool_args(parser, args, "computeMatrix")
+
+    if args.regionsLabel and len(args.regionsLabel) != len(args.regionsFileName):
+        parser.error("--regionsLabel requires one label per input region file")
+
+    signal_sources = sum(bool(value) for value in (args.scoreFileName, args.signal))
+    stranded = bool(args.signal_plus or args.signal_minus)
+    if signal_sources + stranded == 0:
+        parser.error("one of --scoreFileName, --signal, --signalPlus, or --signalMinus is required")
+    if signal_sources > 1 or (signal_sources and stranded):
+        parser.error("--scoreFileName/--signal cannot be combined with stranded signal options")
+    if args.scoreFileName:
+        args.signal = [[os.path.abspath(path)] for path in args.scoreFileName]
+    else:
+        try:
+            args.signal = _expand_signal_groups(args.signal, "--signal")
+            args.signal_plus = _expand_signal_groups(args.signal_plus, "--signalPlus")
+            args.signal_minus = _expand_signal_groups(args.signal_minus, "--signalMinus")
+        except argparse.ArgumentTypeError as error:
+            parser.error(str(error))
+    args.signal_plus = args.signal_plus or []
+    args.signal_minus = args.signal_minus or []
+    original_sample_count = (
+        len(args.signal) if args.signal
+        else max(len(args.signal_plus), len(args.signal_minus)))
+    if args.absolutely_not:
+        if args.absolute_values != "auto":
+            parser.error("--absolutelyNot cannot be combined with --absoluteValues")
+        args.absolute_values = "never"
+    if args.signal_plus and args.signal_minus and len(args.signal_plus) != len(args.signal_minus):
+        parser.error("--signalPlus and --signalMinus must contain the same number of samples")
+    if args.signal_plus and args.signal_minus:
+        for index, (plus, minus) in enumerate(zip(args.signal_plus, args.signal_minus), start=1):
+            if len(plus) != len(minus):
+                method_note = (
+                    " This can weight replicate sums toward the side with more replicates."
+                    if args.replicate_summary == "sum" else ""
+                )
+                sys.stderr.write(
+                    f"WARNING: sample {index} has {len(plus)} plus replicates and "
+                    f"{len(minus)} minus replicates.{method_note}\n"
+                )
+    if (args.sense or args.antisense) and not stranded:
+        parser.error("--sense/--antisense requires --signalPlus and/or --signalMinus")
+    if args.replicate_summary == "none" and args.replicate_variation != "none":
+        parser.error(
+            "--replicateVariation cannot be calculated when --replicateSummary is none; "
+            "each replicate is an independent sample")
+    if args.replicate_variation != "none":
+        if args.signal and any(len(group) < 2 for group in args.signal):
+            parser.error("--replicateVariation requires at least two replicates per sample")
+        if args.sense or args.antisense:
+            if args.signal_plus and any(group and len(group) < 2 for group in args.signal_plus):
+                parser.error("--replicateVariation requires at least two plus replicates per sample")
+            if args.signal_minus and any(group and len(group) < 2 for group in args.signal_minus):
+                parser.error("--replicateVariation requires at least two minus replicates per sample")
+        elif stranded:
+            sample_count = max(len(args.signal_plus), len(args.signal_minus))
+            for index in range(sample_count):
+                plus = args.signal_plus[index] if args.signal_plus else []
+                minus = args.signal_minus[index] if args.signal_minus else []
+                if len(plus) + len(minus) < 2:
+                    parser.error(
+                        "--replicateVariation requires at least two total plus/minus "
+                        f"observations for sample {index + 1}"
+                    )
+        if not args.outFileNameVariation:
+            args.outFileNameVariation = f"{args.outFileName}.variation.gz"
+    elif args.outFileNameVariation:
+        parser.error("--outFileNameVariation requires --replicateVariation sd or sem")
 
     # Ensure before and after region length is positive
     if args.beforeRegionStartLength < 0:
@@ -449,10 +805,37 @@ def process_args(args=None):
         sys.exit(
             "\nThe --afterRegionStartLength value must be a multiple of the --binSize value."
         )
-    if not args.samplesLabel:
-        args.samplesLabel = []
+    explicit_labels = None
+    if args.samplesLabel:
+        explicit_labels = [i.strip('"').strip("'") for i in args.samplesLabel]
+
+    if args.replicate_summary == "none":
+        (args.signal, args.signal_plus, args.signal_minus,
+         args.sample_group_indices) = _expand_replicates_as_samples(
+            args.signal, args.signal_plus, args.signal_minus)
+        if not args.sample_group_indices:
+            parser.error("--replicateSummary none requires at least one replicate file")
     else:
-        args.samplesLabel = [i.strip('"').strip("'") for i in args.samplesLabel]
+        args.sample_group_indices = list(range(original_sample_count))
+
+    if not explicit_labels:
+        replicate_groups = _replicate_sample_groups(
+            args.signal, args.signal_plus, args.signal_minus)
+        args.samplesLabel = build_replicate_labels(
+            replicate_groups, args.replicate_labels)
+    else:
+        expanded_sample_count = len(args.sample_group_indices)
+        if len(explicit_labels) == expanded_sample_count:
+            args.samplesLabel = explicit_labels
+        elif (args.replicate_summary == "none"
+              and len(explicit_labels) == original_sample_count):
+            args.samplesLabel = _expand_explicit_replicate_labels(
+                explicit_labels, args.sample_group_indices)
+        else:
+            parser.error(
+                f"--samplesLabel requires {expanded_sample_count} labels"
+                + (f" or {original_sample_count} source-sample labels"
+                   if args.replicate_summary == "none" else ""))
     if not args.sortUsingSamples:
         args.sortUsingSamples = []
 
@@ -472,8 +855,21 @@ def main(args=None):
     r_computematrix(
         args.command,
         args.regionsFileName,
-        args.scoreFileName,
+        args.signal,
+        args.signal_plus,
+        args.signal_minus,
+        args.replicate_summary,
+        args.strand_summary,
+        args.replicate_variation,
+        args.sense,
+        args.antisense,
+        args.absolute_values,
+        args.no_negation,
+        args.transform,
+        str(args.transform_pseudocount),
+        args.transform_scope,
         args.samplesLabel,
+        args.sample_group_indices,
         args.beforeRegionStartLength,
         args.afterRegionStartLength,
         args.unscaled5prime,
@@ -500,7 +896,9 @@ def main(args=None):
         args.verbose,
         args.outFileName,
         args.outFileNameMatrix if args.outFileNameMatrix else None,
+        args.outFileNameVariation if args.outFileNameVariation else None,
         sorted_regions_file,
         getattr(args, 'startLabel', 'TSS'),
         getattr(args, 'endLabel', 'TES'),
+        args.regionsLabel,
     )

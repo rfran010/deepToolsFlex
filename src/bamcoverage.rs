@@ -46,6 +46,8 @@ pub fn r_bamcoverage(
     supregion: &str,
     verbose: bool,
     collapse: bool,
+    transform: &str,
+    transform_pseudocount: &str,
 ) -> PyResult<()> {
     let offsetv: Vec<i32> = _offset.extract(py).expect("Failed to retrieve offset");
 
@@ -66,11 +68,11 @@ pub fn r_bamcoverage(
     if mnase && !ispe {
         panic!("Error: MNase-seq requires paired-end data.");
     }
-    let norm_method: crate::normalization::Normalization = norm
-        .parse()
-        .map_err(|e: crate::normalization::NormalizationError| {
-            pyo3::exceptions::PyValueError::new_err(e.to_string())
-        })?;
+    let norm_method: crate::normalization::Normalization =
+        norm.parse()
+            .map_err(|e: crate::normalization::NormalizationError| {
+                pyo3::exceptions::PyValueError::new_err(e.to_string())
+            })?;
     // A preset scale factor (--scaleFactor) does not need the effective genome size.
     if norm_method == crate::normalization::Normalization::Rpgc
         && effectivegenomesize == 0
@@ -241,7 +243,11 @@ pub fn r_bamcoverage(
         println!("Readlen: {}, Fraglen: {}", readlen, fraglen);
     }
 
-    let preset = if scalefactor != 1.0 { Some(scalefactor) } else { None };
+    let preset = if scalefactor != 1.0 {
+        Some(scalefactor)
+    } else {
+        None
+    };
     let sf = scale_factor(
         norm_method,
         mapped,
@@ -303,6 +309,13 @@ pub fn r_bamcoverage(
         println!("Writing output to: {}", ofile);
     }
 
-    write_covfile(lines, ofile, ofiletype, chromsizes)?;
+    write_covfile(
+        lines,
+        ofile,
+        ofiletype,
+        chromsizes,
+        transform,
+        transform_pseudocount,
+    )?;
     Ok(())
 }

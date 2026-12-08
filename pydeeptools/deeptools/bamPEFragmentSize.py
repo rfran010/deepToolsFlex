@@ -140,7 +140,7 @@ def parse_arguments():
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s {}".format(version("deeptools")),
+        version="%(prog)s {}".format(version("deepToolsFlex")),
     )
 
     return parser

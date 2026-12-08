@@ -5,6 +5,8 @@ bamCompare
 
 ``bamCompare`` can be used to generate a :ref:`bigWig` or :ref:`bedGraph` file based on **two BAM** files that are compared to each other while being simultaneously normalized for sequencing depth.
 
+The optional ``--transform`` family applies a final magnitude transformation before writing the output track. Available methods are ``log2``, ``log10``, ``zscore``, and 0--100 ``minmax``; ``--transform-pseudocount`` controls log handling and accepts ``none``, ``auto``, or a non-negative number. Mixed-sign generated signals produce a warning before their absolute magnitudes are transformed.
+
 .. image:: ../../images/norm_IGVsnapshot_indFiles.png
 
 If you are not familiar with BAM, bedGraph and bigWig formats, you can read up on that in our :doc:`../help_glossary`

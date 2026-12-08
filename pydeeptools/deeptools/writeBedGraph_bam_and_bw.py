@@ -2,6 +2,7 @@ import os
 import shutil
 import sys
 import tempfile
+from contextlib import ExitStack
 
 import numpy as np
 
@@ -9,7 +10,7 @@ import numpy as np
 import pyBigWig
 
 # own module
-from deeptools import bamHandler, mapReduce
+from deeptools import bamHandler, mapReduce, signal_transform
 from deeptools.countReadsPerBin import CountReadsPerBin
 from deeptools.utilities import getCommonChrNames, toBytes
 from deeptools.writeBedGraph import *
@@ -136,7 +137,8 @@ def writeBedGraph(
         bamOrBwFileList, outputFileName, fragmentLength,
         func, funcArgs, tileSize=25, region=None, blackListFileName=None, numberOfProcessors=1,
         format="bedgraph", extendPairedEnds=True, missingDataAsZero=False,
-        skipZeroOverZero=False, smoothLength=0, fixedStep=False, verbose=False):
+        skipZeroOverZero=False, smoothLength=0, fixedStep=False, verbose=False,
+        transform="none", transformPseudocount="auto", transformScope="local"):
     r"""
     Given a list of bamfiles, a function and a function arguments,
     this method writes a bedgraph file (or bigwig) file
@@ -213,6 +215,31 @@ def writeBedGraph(
         chrom_order[_[0]] = i
     res = [[chrom_order[x[0]], x[1], x[2], x[3]] for x in res]
     res.sort()
+
+    if transform != "none":
+        records = []
+        values = []
+        for item in res:
+            with open(item[3]) as handle:
+                for line in handle:
+                    fields = line.rstrip().split("\t")
+                    records.append((item[3], fields[:3]))
+                    values.append(float(fields[3]))
+        transformed = signal_transform.transform_samples(
+            [np.asarray(values)], transform, transformPseudocount,
+            transformScope, labels=[outputFileName])[0]
+        handles = {}
+        with ExitStack() as stack:
+            for (path, fields), value in zip(records, transformed):
+                if path not in handles:
+                    handles[path] = stack.enter_context(open(path + ".transformed", "w"))
+                if np.isfinite(value):
+                    handles[path].write("\t".join(fields) + f"\t{value:g}\n")
+        for item in res:
+            transformed_path = item[3] + ".transformed"
+            if not os.path.exists(transformed_path):
+                open(transformed_path, "w").close()
+            os.replace(transformed_path, item[3])
 
     if format == 'bedgraph':
         with open(outputFileName, 'wb') as of:

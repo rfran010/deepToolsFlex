@@ -13,6 +13,7 @@
             @THREADS@
             --matrixFile "$matrixFile"
             --outFileName "$outFileName"
+            @TRANSFORM_OPTIONS@
 
             #if $output.showOutputSettings == "yes"
                 --plotFileFormat '$output.outFileFormat'
@@ -34,6 +35,9 @@
                 #end if
                 @PLOTWIDTHHEIGHT@
                 --plotType '$advancedOpt.plotType'
+                $advancedOpt.classicView
+                $advancedOpt.overlayStrands
+                --truncateLabels '$advancedOpt.truncateLabels'
 
                 #if str($advancedOpt.colors).strip() != "":
                     --colors #echo ' '.join( ["'%s'" % $color for $color in $advancedOpt.colors.split()] )#
@@ -52,6 +56,7 @@
     </command>
     <inputs>
         <expand macro="matrixFile" />
+        <expand macro="transform_options"/>
 
         <expand macro="input_graphic_output_settings">
             <expand macro="input_image_file_format" />
@@ -68,7 +73,7 @@
                 <option value="sum">sum</option>
                 <option value="std">std</option>
             </param>
-            <expand macro="plotWidthHeight" PLOTWIDTH="7.0" PLOTHEIGHT="11.0" />
+            <expand macro="plotWidthHeight" PLOTWIDTH="7.0" PLOTHEIGHT="7.0" />
 
             <param argument="--plotType" type="select" label="Plot type"
                 help="The &quot;lines&quot; option will
@@ -95,6 +100,17 @@
             </param>
             <param argument="--numPlotsPerRow" type="integer" value="8" min="1"
                 label="Number of plots per row" help="" />
+            <param argument="--classicView" type="boolean" truevalue="--classicView" falsevalue=""
+                label="Use the deepTools 3.5.6 classic rendering style" />
+            <param argument="--overlayStrands" type="boolean" truevalue="--overlayStrands" falsevalue=""
+                label="Overlay sense and antisense profiles"
+                help="Requires a matrix with paired strand metadata. Use lines, standard error, or standard deviation." />
+            <param argument="--truncateLabels" type="select" label="Label truncation mode">
+                <option value="always" selected="true">always</option>
+                <option value="never">never</option>
+                <option value="auto">auto</option>
+                <option value="smart">smart</option>
+            </param>
 
             <param argument="--outFileNameData" type="boolean" label="Save the data underlying the average profile"
                 help="This option will create an additional output file." />
@@ -113,6 +129,7 @@
         <test expect_num_outputs="2">
             <param name="matrixFile" value="computeMatrix_result1.gz" ftype="deeptools_compute_matrix_archive" />
             <param name="advancedOpt|showAdvancedOpt" value="yes" />
+            <param name="advancedOpt|plotHeight" value="11" />
             <param name="advancedOpt|outFileNameData" value="True" />
             <param name="advancedOpt|startLabel" value="TSS" />
             <param name="advancedOpt|endLabel" value="TES" />
@@ -122,8 +139,17 @@
         <test expect_num_outputs="1">
             <param name="matrixFile" value="computeMatrix_result2.gz" ftype="deeptools_compute_matrix_archive" />
             <param name="advancedOpt|showAdvancedOpt" value="yes" />
+            <param name="advancedOpt|plotHeight" value="11" />
             <param name="advancedOpt|refPointLabel" value="REF" />
             <output name="outFileName" file="profiler_result2.png" ftype="png" compare="image_diff" eps="0.1" />
+        </test>
+        <test expect_failure="true">
+            <param name="matrixFile" value="computeMatrix_result1.gz" ftype="deeptools_compute_matrix_archive" />
+            <param name="advancedOpt|showAdvancedOpt" value="yes" />
+            <param name="advancedOpt|overlayStrands" value="true" />
+            <assert_stderr>
+                <has_text text="--overlayStrands" />
+            </assert_stderr>
         </test>
     </tests>
     <help>

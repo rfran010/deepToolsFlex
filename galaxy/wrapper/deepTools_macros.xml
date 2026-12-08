@@ -4,6 +4,26 @@
     <token name="@TOOL_VERSION@">4.1.0</token> <!-- x-release-please-version -->
     <token name="@VERSION_SUFFIX@">1</token>
     <token name="@GALAXY_VERSION@">23.2</token>
+    <token name="@TRANSFORM_OPTIONS@">
+        --transform '$transform'
+        --transform-pseudocount '$transformPseudocount'
+        --transform-scope '$transformScope'
+    </token>
+    <xml name="transform_options">
+        <param name="transform" type="select" label="Signal transformation">
+            <option value="none" selected="true">none</option>
+            <option value="log2">log2 magnitude</option>
+            <option value="log10">log10 magnitude</option>
+            <option value="zscore">z-score magnitude</option>
+            <option value="minmax">scale magnitude to 0-100</option>
+        </param>
+        <param name="transformPseudocount" type="text" value="auto"
+            label="Transform pseudocount" help="For log transforms: none, auto, or a non-negative number."/>
+        <param name="transformScope" type="select" label="Transformation scope">
+            <option value="local" selected="true">local (per sample)</option>
+            <option value="global">global (pooled samples)</option>
+        </param>
+    </xml>
     <xml name="requirements">
         <requirements>
             <requirement type="package" version="@TOOL_VERSION@">deeptools</requirement>
@@ -936,6 +956,16 @@ is vital to you, select Yes below.">
         #if $advancedOpt.yMax:
             --yMax $advancedOpt.yMax
         #end if
+        #if $advancedOpt.scaleGroups:
+            --scaleGroups $advancedOpt.scaleGroups
+        #end if
+        --scaleStrands '$advancedOpt.scaleStrands'
+        --scaleLocal '$advancedOpt.scaleLocal'
+        #for $name in ('scaleMin', 'scaleMax', 'scaleMinSense', 'scaleMaxSense', 'scaleMinAnti', 'scaleMaxAnti'):
+            #if $advancedOpt[$name]:
+                --$name $advancedOpt[$name]
+            #end if
+        #end for
         --legendLocation '$advancedOpt.legendLocation'
         --labelRotation '$advancedOpt.labelRotation'
         $advancedOpt.ggplot
@@ -1000,22 +1030,58 @@ is vital to you, select Yes below.">
         <param argument="--yMin" type="text" value="" optional="true"
             label="Minimum value for the Y-axis of the summary plot. Leave empty for automatic values" help="">
             <sanitizer>
-                <valid initial="string.digits">
+                <valid initial="string.digits,string.letters">
                     <add value=" "/>
                     <add value="."/>
+                    <add value="-"/>
+                    <add value="+"/>
                 </valid>
             </sanitizer>
-            <validator type="regex" message="yMin takes only integers or floats separated by spaces">^[0-9]+(\.[0-9]+)?([ ]+[0-9]+(\.[0-9]+)?)*$</validator>
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
         </param>
         <param argument="--yMax" type="text" value="" optional="true"
             label="Maximum value for Y-axis of the summary plot. Leave empty for automatic values" help="">
             <sanitizer>
-                <valid initial="string.digits">
+                <valid initial="string.digits,string.letters">
                     <add value=" "/>
                     <add value="."/>
+                    <add value="-"/>
+                    <add value="+"/>
                 </valid>
             </sanitizer>
-            <validator type="regex" message="yMax takes only integers or floats separated by spaces">^[0-9]+(\.[0-9]+)?([ ]+[0-9]+(\.[0-9]+)?)*$</validator>
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
+        </param>
+        <param argument="--scaleGroups" type="text" value="global" optional="true"
+            label="Automatic scale groups"
+            help="Use global, local, or one whitespace-separated group name per biological sample (per region group with --perGroup)." />
+        <param argument="--scaleStrands" type="select" label="Scale stranded samples"
+            help="Pool automatic sense/antisense ranges together or separately. Separate scaling is ignored with --perGroup because each region panel has one shared scale.">
+            <option value="together" selected="true">together</option>
+            <option value="separate">separately</option>
+        </param>
+        <param argument="--scaleLocal" type="select" label="Independent panel scaling">
+            <option value="none" selected="true">none</option>
+            <option value="heat">heatmap only</option>
+            <option value="plot">profile only</option>
+            <option value="all">heatmap and profile</option>
+        </param>
+        <param argument="--scaleMin" type="text" value="" optional="true" label="Common heatmap/profile minimum">
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
+        </param>
+        <param argument="--scaleMax" type="text" value="" optional="true" label="Common heatmap/profile maximum">
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
+        </param>
+        <param argument="--scaleMinSense" type="text" value="" optional="true" label="Sense minimum">
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
+        </param>
+        <param argument="--scaleMaxSense" type="text" value="" optional="true" label="Sense maximum">
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
+        </param>
+        <param argument="--scaleMinAnti" type="text" value="" optional="true" label="Antisense minimum">
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
+        </param>
+        <param argument="--scaleMaxAnti" type="text" value="" optional="true" label="Antisense maximum">
+            <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
         </param>
         <param argument="--legendLocation" type="select" label="Legend location" help="Location for the legend in the summary plot. Note that none cannot be used in plotProfile.">
             <option value="best" selected="true">Best (automatic)</option>

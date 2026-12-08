@@ -96,8 +96,7 @@ pub fn r_mbams(
         // Parse regions from bed files. Note that we retain the name of the bed file (in case there are more then 1)
         // Additionaly, score and strand are also retained, if it's a 3-column bed file we just fill in '.'
         let mut regionsizes: HashMap<String, u32> = HashMap::new();
-        bedfiles
-            .iter()
+        bedfiles.iter()
             .map(|r| {
                 let ftype = is_bed_or_gtf(r)?;
 
@@ -191,7 +190,12 @@ pub fn r_mbams(
     let pool = ThreadPoolBuilder::new()
         .num_threads(nproc)
         .build()
-        .unwrap_or_else(|e| panic!("Failed to build a thread pool with {} threads: {}", nproc, e));
+        .unwrap_or_else(|e| {
+            panic!(
+                "Failed to build a thread pool with {} threads: {}",
+                nproc, e
+            )
+        });
 
     // Zip together bamfiles and ispe into a vec of tuples.
     let bampfiles: Vec<_> = bamfiles.into_iter().zip(ispe.into_iter()).collect();
@@ -330,7 +334,10 @@ pub fn r_mbams(
             println!("Writing raw counts to disk.");
         }
         let mut cfile = BufWriter::new(File::create(out_raw_counts).unwrap_or_else(|e| {
-            panic!("Failed to create raw counts output file '{}': {}", out_raw_counts, e)
+            panic!(
+                "Failed to create raw counts output file '{}': {}",
+                out_raw_counts, e
+            )
         }));
         // Write the header to the file.
         let mut headstr = String::new();
@@ -339,7 +346,10 @@ pub fn r_mbams(
             headstr.push_str(&format!("\t\'{}\'", label));
         }
         writeln!(cfile, "{}", headstr).unwrap_or_else(|e| {
-            panic!("Failed to write header to raw counts file '{}': {}", out_raw_counts, e)
+            panic!(
+                "Failed to write header to raw counts file '{}': {}",
+                out_raw_counts, e
+            )
         });
         let outlines: Vec<String> = pool.install(|| {
             regions
@@ -357,7 +367,10 @@ pub fn r_mbams(
         });
         for line in outlines {
             writeln!(cfile, "{}", line).unwrap_or_else(|e| {
-                panic!("Failed to write line to raw counts file '{}': {}", out_raw_counts, e)
+                panic!(
+                    "Failed to write line to raw counts file '{}': {}",
+                    out_raw_counts, e
+                )
             });
         }
     }
@@ -383,14 +396,23 @@ pub fn r_mbams(
         let sf = deseq_scalefactors(&matarr);
         // save scalefactors to file
         let mut sf_file = File::create(scaling_factors).unwrap_or_else(|e| {
-            panic!("Failed to create scaling factors file '{}': {}", scaling_factors, e)
+            panic!(
+                "Failed to create scaling factors file '{}': {}",
+                scaling_factors, e
+            )
         });
         writeln!(sf_file, "sample\tscalingFactor").unwrap_or_else(|e| {
-            panic!("Failed to write header to scaling factors file '{}': {}", scaling_factors, e)
+            panic!(
+                "Failed to write header to scaling factors file '{}': {}",
+                scaling_factors, e
+            )
         });
         for (sf, label) in sf.iter().zip(bamlabels.iter()) {
             writeln!(sf_file, "{}\t{}", label, sf).unwrap_or_else(|e| {
-                panic!("Failed to write to scaling factors file '{}': {}", scaling_factors, e)
+                panic!(
+                    "Failed to write to scaling factors file '{}': {}",
+                    scaling_factors, e
+                )
             });
         }
     }
@@ -399,12 +421,21 @@ pub fn r_mbams(
         println!("Writing matrix to disk.");
     }
     let mut npz = NpzWriter::new_compressed(
-        File::create(ofile).unwrap_or_else(|e| panic!("Failed to create output npz file '{}': {}", ofile, e)),
+        File::create(ofile)
+            .unwrap_or_else(|e| panic!("Failed to create output npz file '{}': {}", ofile, e)),
     );
-    npz.add_array("matrix", &matarr)
-        .unwrap_or_else(|e| panic!("Failed to write 'matrix' array to npz file '{}': {}", ofile, e));
-    npz.add_array("labels", &bamlabels_arr)
-        .unwrap_or_else(|e| panic!("Failed to write 'labels' array to npz file '{}': {}", ofile, e));
+    npz.add_array("matrix", &matarr).unwrap_or_else(|e| {
+        panic!(
+            "Failed to write 'matrix' array to npz file '{}': {}",
+            ofile, e
+        )
+    });
+    npz.add_array("labels", &bamlabels_arr).unwrap_or_else(|e| {
+        panic!(
+            "Failed to write 'labels' array to npz file '{}': {}",
+            ofile, e
+        )
+    });
     npz.finish()
         .unwrap_or_else(|e| panic!("Failed to finalize npz file '{}': {}", ofile, e));
     if verbose {

@@ -4,6 +4,8 @@ import os
 from importlib.metadata import version
 from pathlib import Path
 
+from deeptools import range_scaling
+
 
 def check_float_0_1(value):
     v = float(value)
@@ -176,8 +178,9 @@ def gtf_options(suppress=False):
         regions, perform the computation on the merged exons, \
         rather than using the genomic interval defined by the \
         5-prime and 3-prime most transcript bound (i.e., columns \
-        2 and 3 of a BED file). If a BED3 or BED6 file is used \
-        as input, then columns 2 and 3 are used as an exon. (Default: %(default)s)'
+        2 and 3 of a BED file). BED input must contain exactly 12 \
+        columns with valid blockCount, blockSizes, and blockStarts \
+        values when this option is used. (Default: %(default)s)'
 
     group.add_argument('--metagene',
                        help=help,
@@ -205,8 +208,8 @@ def gtf_options(suppress=False):
 
     if suppress is False:
         help = 'Each region has an ID (e.g., ACTB) assigned to it, \
-        which for BED files is either column 4 (if it exists) \
-        or the interval bounds. For GTF files this is instead \
+        which for BED files is column 4 when it contains a name, \
+        or an automatically generated RegN name otherwise. For GTF files this is instead \
         stored in the last column as a key:value pair (e.g., as \
         \'transcript_id "ACTB"\', for a key of transcript_id \
         and a value of ACTB). In some cases it can be \
@@ -318,7 +321,7 @@ def getParentArgParse(args=None, binSize=True, blackList=True):
     optional = parser.add_argument_group('Optional arguments')
 
     optional.add_argument('--version', action='version',
-                          version='%(prog)s {}'.format(version('deeptools')))
+                          version='%(prog)s {}'.format(version('deepToolsFlex')))
 
     if binSize:
         optional.add_argument('--binSize', '-bs',
@@ -507,6 +510,9 @@ def heatmapperOutputArgs(args=None,
         type=int,
         default=200)
 
+    from deeptools import signal_transform
+    signal_transform.add_arguments(parser)
+
     return parser
 
 
@@ -557,7 +563,7 @@ def heatmapperOptionalArgs(mode=['heatmap', 'profile'][0]):
     optional.add_argument("--help", "-h", action="help",
                           help="show this help message and exit")
     optional.add_argument('--version', action='version',
-                          version='%(prog)s {}'.format(version('deeptools')))
+                          version='%(prog)s {}'.format(version('deepToolsFlex')))
     optional.add_argument('--numberOfProcessors', '-p',
                           help='Number of processors to use for reading the matrix. Type "max/2" to '
                           'use half the maximum number of processors or "max" '
@@ -583,7 +589,7 @@ def heatmapperOptionalArgs(mode=['heatmap', 'profile'][0]):
         optional.add_argument('--plotWidth',
                               help='Plot width in cm. The minimum value is 1 cm.',
                               type=float,
-                              default=11)
+                              default=7)
 
         optional.add_argument(
             '--plotType',
@@ -874,6 +880,8 @@ def heatmapperOptionalArgs(mode=['heatmap', 'profile'][0]):
                           help='Maximum value for the Y-axis. Multiple values, separated by '
                                'spaces can be set for each profile. If the number of yMin values is smaller than'
                                'the number of plots, the values are recycled.')
+
+    range_scaling.add_arguments(optional)
 
     optional.add_argument('--legendLocation',
                           default='best',
