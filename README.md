@@ -23,7 +23,7 @@ provide the `deeptools` Python namespace, compiled extension, and tool executabl
 ```bash
 git clone https://github.com/rfran010/deepToolsFlex.git
 cd deepToolsFlex
-bash scripts/install_deeptools_flex.sh --repo-dir "$PWD"
+bash scripts/install_deeptools_flex.sh
 conda activate deeptools-flex
 ```
 
@@ -32,13 +32,13 @@ For a private repository, clone with authenticated HTTPS or SSH instead:
 ```bash
 git clone git@github.com:rfran010/deepToolsFlex.git
 cd deepToolsFlex
-bash scripts/install_deeptools_flex.sh --repo-dir "$PWD"
+bash scripts/install_deeptools_flex.sh
 ```
 
-Update the configured editable checkout with `deepToolsFlex update`. Python-only changes
-become active directly; the updater reinstalls when Rust, Cargo, or build metadata changes.
-A failed rebuild can be retried by running the updater again, or with
-`deepToolsFlex update --reinstall`.
+The installer uses the checkout containing the script and installs the package into the
+conda environment. Run `deepToolsFlex update` from any directory to pull and install a new
+revision, including Python-only changes. Rerun the updater after a failed install, or use
+`deepToolsFlex update --reinstall` to force installation of the current revision.
 
 See the complete [installation guide](docs/content/installation.rst), including installer
 configuration and alternative Pixi usage. Original upstream methods are retained in the
