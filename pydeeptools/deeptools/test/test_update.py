@@ -1,17 +1,11 @@
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from deeptools import update
-from deeptools.update import _requires_reinstall
-
-
-def test_update_reinstalls_for_rust_and_build_metadata():
-    assert _requires_reinstall(["src/lib.rs"])
-    assert _requires_reinstall(["Cargo.lock"])
-    assert _requires_reinstall(["pyproject.toml"])
-    assert not _requires_reinstall(["pydeeptools/deeptools/plotHeatmap.py"])
 
 
 @pytest.mark.parametrize("saved_path", [None, "old-relative-path", "absolute"])
@@ -22,7 +16,10 @@ def test_update_targets_install_checkout_from_another_git_directory(
     elsewhere = tmp_path / "unrelated"
     (elsewhere / ".git").mkdir(parents=True)
     monkeypatch.chdir(elsewhere)
-    monkeypatch.setattr(update, "__file__", str(checkout / "pydeeptools/deeptools/update.py"))
+    installed_module = checkout / "pydeeptools/deeptools/update.py"
+    if saved_path == "absolute":
+        installed_module = tmp_path / "site-packages/deeptools/update.py"
+    monkeypatch.setattr(update, "__file__", str(installed_module))
     monkeypatch.delenv("DEEPTOOLS_FLEX_REPO", raising=False)
     if saved_path is not None:
         monkeypatch.setenv("DEEPTOOLS_FLEX_REPO", str(checkout) if saved_path == "absolute" else saved_path)
@@ -32,6 +29,7 @@ def test_update_targets_install_checkout_from_another_git_directory(
     state.write_text("same-revision\n")
     monkeypatch.setattr(update, "_state_path", lambda repo: state)
     calls = []
+    installs = []
 
     def git(repo, *args):
         calls.append((repo, args))
@@ -39,7 +37,9 @@ def test_update_targets_install_checkout_from_another_git_directory(
                 "branch": "main", "status": "", "pull": ""}[args[0]]
 
     monkeypatch.setattr(update, "_git", git)
-    update.update_checkout()
+    monkeypatch.setattr(update.subprocess, "run", lambda args, *, check: installs.append(args))
+    assert update.update_checkout()[3] == (saved_path != "absolute")
+    assert bool(installs) == (saved_path != "absolute")
     assert len(calls) == 6
     assert all(repo == checkout for repo, _ in calls)
 
@@ -50,11 +50,20 @@ def test_explicit_repo_overrides_saved_checkout(tmp_path, monkeypatch):
     assert update._checkout_path("explicit") == tmp_path / "explicit"
 
 
-def test_installer_stores_absolute_repo_path(tmp_path, monkeypatch):
-    installer = Path(__file__).resolve().parents[3] / "scripts/install_deeptools_flex.sh"
+@pytest.mark.parametrize("repo_selection", ["default", "env", "cli", "standalone"])
+def test_installer_stores_absolute_repo_path(tmp_path, monkeypatch, repo_selection):
+    source = Path(__file__).resolve().parents[3] / "scripts/install_deeptools_flex.sh"
     checkout = tmp_path / "local checkout"
-    checkout.mkdir()
+    installer = checkout / "scripts" / source.name
+    if repo_selection == "standalone":
+        installer = tmp_path / "standalone" / source.name
+    installer.parent.mkdir(parents=True)
+    shutil.copyfile(source, installer)
     subprocess.run(["git", "init", "-b", "main", str(checkout)], check=True, capture_output=True)
+    (checkout / "pyproject.toml").touch()
+    (checkout / "Cargo.toml").touch()
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "Initial commit"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", str(checkout)], check=True)
     conda = tmp_path / "conda"
     conda.write_text(
@@ -66,18 +75,33 @@ def test_installer_stores_absolute_repo_path(tmp_path, monkeypatch):
     log = tmp_path / "conda.log"
     monkeypatch.setenv("INSTALLER_TEST_LOG", str(log))
     monkeypatch.setenv("CONDA_EXE", str(conda))
+    monkeypatch.delenv("DEEPTOOLS_FLEX_REPO_DIR", raising=False)
 
+    options = []
+    expected_checkout = checkout
+    if repo_selection == "env":
+        monkeypatch.setenv("DEEPTOOLS_FLEX_REPO_DIR", checkout.name)
+        installer = source
+    elif repo_selection == "cli":
+        monkeypatch.setenv("DEEPTOOLS_FLEX_REPO_DIR", "ignored")
+        options = ["--repo-dir", checkout.name]
+        installer = source
+    elif repo_selection == "standalone":
+        options = ["--repo-url", str(checkout)]
+        expected_checkout = installer.parent / "deepToolsFlex"
     subprocess.run(
-        ["bash", str(installer), "--repo-dir", checkout.name, "--branch", "main"],
+        ["bash", str(installer), "--branch", "main", *options],
         cwd=tmp_path, check=True, capture_output=True,
     )
     arguments = log.read_text().splitlines()
-    assert f"DEEPTOOLS_FLEX_REPO={checkout}" in arguments
-    assert any(arguments[i:i + 2] == ["-e", str(checkout)] for i in range(len(arguments)))
-    assert arguments[-1] == str(checkout)
+    assert f"DEEPTOOLS_FLEX_REPO={expected_checkout}" in arguments
+    install = arguments.index("install")
+    assert arguments[install - 2:install + 2] == ["-m", "pip", "install", str(expected_checkout)]
+    revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    assert arguments[-2:] == [str(expected_checkout), revision]
     mismatch = subprocess.run(
         ["bash", str(installer), "--repo-dir", str(checkout), "--branch", "other"],
-        cwd=tmp_path, capture_output=True, text=True,
+        cwd=tmp_path, check=False, capture_output=True, text=True,
     )
     assert mismatch.returncode != 0
     assert "differs from checked-out branch" in mismatch.stderr
@@ -89,6 +113,7 @@ def test_update_retries_failed_build_without_new_pull(tmp_path, monkeypatch):
     state = tmp_path / "checkpoint"
     state.write_text("old\n")
     monkeypatch.setattr(update, "_state_path", lambda repo: state)
+    monkeypatch.setattr(update, "__file__", str(tmp_path / "site-packages/deeptools/update.py"))
     revision = ["old"]
     builds = []
 
@@ -97,7 +122,7 @@ def test_update_retries_failed_build_without_new_pull(tmp_path, monkeypatch):
             revision[0] = "new"
             return ""
         if args[0] == "diff":
-            return "src/lib.rs"
+            return "pydeeptools/deeptools/plotHeatmap.py"
         if args == ("rev-parse", "--show-toplevel"):
             return str(repo)
         if args[0] == "rev-parse":
@@ -124,7 +149,8 @@ def test_update_retries_failed_build_without_new_pull(tmp_path, monkeypatch):
     assert reinstalled
     assert state.read_text().strip() == "new"
     assert not update.update_checkout(repo, branch="main")[3]
-    assert len(builds) == 2
+    assert update.update_checkout(repo, branch="main", reinstall=True)[3]
+    assert builds == [[sys.executable, "-m", "pip", "install", "--force-reinstall", str(repo)]] * 3
 
 
 def test_update_rejects_wrong_branch(tmp_path, monkeypatch):

@@ -1,4 +1,4 @@
-"""Update an editable deepToolsFlex checkout."""
+"""Update deepToolsFlex from its configured checkout."""
 
 import argparse
 import hashlib
@@ -7,9 +7,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-
-RUST_PATHS = ("Cargo.toml", "Cargo.lock", "src/")
-REINSTALL_PATHS = (*RUST_PATHS, "pyproject.toml", "build.rs", "pydeeptools/deeptools/__init__.py")
 
 
 def _git(repo, *args):
@@ -25,8 +22,11 @@ def _changed_paths(repo, before, after):
     return _git(repo, "diff", "--name-only", "--no-renames", before, after).splitlines()
 
 
-def _requires_reinstall(paths):
-    return any(path == prefix or path.startswith(prefix) for path in paths for prefix in REINSTALL_PATHS)
+def _editable_checkout():
+    source_dir = Path(__file__).resolve().parent.parent
+    if source_dir.name == "pydeeptools" and (source_dir.parent / ".git").exists():
+        return source_dir.parent
+    return None
 
 
 def _checkout_path(repo):
@@ -40,10 +40,9 @@ def _checkout_path(repo):
             return configured.resolve()
 
     # Editable installs import this module directly from the source checkout.
-    package_dir = Path(__file__).resolve().parent
-    source_dir = package_dir.parent
-    if source_dir.name == "pydeeptools" and (source_dir.parent / ".git").exists():
-        return source_dir.parent
+    editable_checkout = _editable_checkout()
+    if editable_checkout is not None:
+        return editable_checkout
 
     raise RuntimeError(
         "Cannot locate the installed checkout. Set DEEPTOOLS_FLEX_REPO to its "
@@ -88,39 +87,37 @@ def update_checkout(repo=None, remote=None, branch=None, reinstall=False):
     _git(repo, "pull", "--ff-only", "--", remote, branch or current_branch)
     after = _git(repo, "rev-parse", "HEAD")
     changed = _changed_paths(repo, before, after)
-    # Missing/invalid checkpoints trigger a conservative rebuild. Compare with
-    # the last successful update, not merely the most recent pull.
-    did_reinstall = reinstall or not installed
-    if not did_reinstall:
-        try:
-            did_reinstall = _requires_reinstall(_changed_paths(repo, installed, after))
-        except subprocess.CalledProcessError:
-            did_reinstall = True
+    # An editable install may already have a checkpoint for this revision.
+    did_reinstall = reinstall or installed != after or _editable_checkout() is not None
     if did_reinstall:
         # A failed or interrupted reinstall must leave no successful checkpoint.
         state.unlink(missing_ok=True)
-        subprocess.run([sys.executable, "-m", "pip", "install", "-e", str(repo)], check=True)
-    _record_revision(state, after)
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--force-reinstall", str(repo)],
+            check=True,
+        )
+        _record_revision(state, after)
     return before, after, changed, did_reinstall
 
 
 def main(args=None):
-    parser = argparse.ArgumentParser(description="Update an editable deepToolsFlex checkout.")
+    parser = argparse.ArgumentParser(description="Update deepToolsFlex from its configured checkout.")
     parser.add_argument(
         "--repo", help="Checkout path. Defaults to the absolute DEEPTOOLS_FLEX_REPO "
         "path or the source checkout of the editable install.",
     )
     parser.add_argument("--remote", help="Git remote; defaults to DEEPTOOLS_FLEX_REMOTE or origin.")
     parser.add_argument("--branch", help="Branch; defaults to DEEPTOOLS_FLEX_BRANCH or the checked-out branch.")
-    parser.add_argument("--reinstall", action="store_true", help="Reinstall even if no build metadata or Rust files changed.")
+    parser.add_argument("--reinstall", action="store_true", help="Reinstall even if the checkout revision has not changed.")
     options = parser.parse_args(args)
     try:
         before, after, changed, reinstalled = update_checkout(
             options.repo, options.remote, options.branch, options.reinstall)
     except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
         parser.error(f"{error}. If a rebuild failed, rerun the update or use --reinstall.")
-    if before == after:
-        print("deepToolsFlex is already up to date.")
+    if before != after:
+        print(f"Updated checkout from {before[:8]} to {after[:8]} ({len(changed)} files changed).")
+    if reinstalled:
+        print(f"Installed deepToolsFlex from revision {after[:8]}.")
     else:
-        print(f"Updated deepToolsFlex from {before[:8]} to {after[:8]} ({len(changed)} files changed).")
-    print("Reinstalled editable package." if reinstalled else "Python edits are active through the editable install; reinstall not required.")
+        print("deepToolsFlex is already up to date.")
