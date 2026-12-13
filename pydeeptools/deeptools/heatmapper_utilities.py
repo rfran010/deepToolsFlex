@@ -7,7 +7,7 @@ from deeptools import matplotlib_defaults  # noqa: F401
 
 
 def plot_single(ax, ma, average_type, color, label, plot_type='lines',
-                *, linestyle='-', band_alpha=0.2):
+                *, linestyle='-', band_alpha=0.2, classic_view=False):
     """
     Adds a line to the plot in the given ax using the specified method
 
@@ -66,7 +66,9 @@ def plot_single(ax, ma, average_type, color, label, plot_type='lines',
         x = np.arange(len(summary))
         if isinstance(color, np.ndarray):
             color = pltcolors.to_hex(color, keep_alpha=True)
-        ax.plot(x, summary, color=color, label=label, alpha=0.9, lw=0.8, linestyle=linestyle)
+        # deepTools 3 uses Matplotlib's default 1.5-point profile stroke.
+        ax.plot(x, summary, color=color, label=label, alpha=0.9,
+                linewidth=1.5 if classic_view else 0.8, linestyle=linestyle)
         if plot_type == 'fill':
             ax.fill_between(x, summary, facecolor=color, alpha=0.6, edgecolor='none')
 
