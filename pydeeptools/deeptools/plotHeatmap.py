@@ -49,8 +49,8 @@ def parse_arguments(args=None):
     parser.add_argument(
         '--classic-view', '--classicView',
         action='store_true',
-        help='Use the deepTools 3.5.6 plotHeatmap rendering style while retaining '
-             'support for current computeMatrix files and options.')
+        help='Use compact deepTools 3-style spacing and profile strokes with '
+             'current computeMatrix files and options.')
     parser.add_argument(
         '--truncate-labels', '--truncateLabels',
         choices=['always', 'never', 'auto', 'smart'],
@@ -86,7 +86,8 @@ def prepare_layout(hm_matrix, heatmapsize, showSummaryPlot, showColorbar, perGro
     and as many rows as groups (or clusters) (+1 for profile plot)
     """
     heatmapwidth, heatmapheight = heatmapsize
-    summary_spacer = heatmapwidth / 8
+    # Constrained layout already reserves the height of the x tick labels.
+    summary_spacer = heatmapwidth / (32 if classic_view else 8)
 
     numcols = hm_matrix.get_num_samples()
     numrows = hm_matrix.get_num_groups()
@@ -177,7 +178,8 @@ def addProfilePlot(hm, plt, fig, grids, iterNum, iterNum2, perGroup, averageType
                         averageType,
                         color_list[group],
                         line_label,
-                        plot_type=plot_type)
+                        plot_type=plot_type,
+                        classic_view=classic_view)
 
         if sample_id == 0 and yAxisLabel != '':
             ax_profile.set_ylabel(yAxisLabel)
@@ -624,7 +626,13 @@ def plotMatrix(hm, outFileName,
         ax = fig.add_subplot(grids[grid_start:, -1])
         fig.colorbar(img, cax=ax)
 
-    if box_around_heatmaps:
+    if classic_view:
+        # Approximate the compact v3 subplot layout while letting constrained
+        # layout reserve additional space for visible scale labels and colorbars.
+        fig.get_layout_engine().set(
+            wspace=0.05 if box_around_heatmaps else 0.025,
+            hspace=0.01, h_pad=0.015, rect=(0.04, 0, 0.96, 0.85))
+    elif box_around_heatmaps:
         fig.get_layout_engine().set(wspace=0.10, hspace=0.025, rect=(0.04, 0, 0.96, 0.85))
     else:
         #  When no box is plotted the space between heatmaps is reduced

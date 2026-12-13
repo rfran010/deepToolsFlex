@@ -208,11 +208,12 @@ def strand_matrix():
 
 
 @pytest.mark.parametrize("per_group", [False, True])
-def test_strand_overlay_renders_paired_and_unpaired_curves(tmp_path, strand_matrix, per_group):
+@pytest.mark.parametrize("classic_view, linewidth", [(False, 0.8), (True, 1.5)])
+def test_strand_overlay_renders_paired_and_unpaired_curves(tmp_path, strand_matrix, per_group, classic_view, linewidth):
     profile = deeptools.plotProfile.Profile(
         strand_matrix, str(tmp_path / "profile.png"), per_group=per_group,
         overlay_strands=True, plot_type="se", scale_local="plot", truncate_labels="never",
-        color_list=["red", "blue", "green"], y_min=[-10], y_max=[10],
+        color_list=["red", "blue", "green"], y_min=[-10], y_max=[10], classic_view=classic_view,
     )
     profile.plot_profile()
 
@@ -224,6 +225,7 @@ def test_strand_overlay_renders_paired_and_unpaired_curves(tmp_path, strand_matr
     assert anti.get_linestyle() == "--"
     assert sense.get_linestyle() == "-"
     assert anti.get_color() == sense.get_color() == "red"
+    assert anti.get_linewidth() == sense.get_linewidth() == linewidth
     np.testing.assert_array_equal(anti.get_ydata(), [3, -9])
     np.testing.assert_array_equal(sense.get_ydata(), [6, 7])
     assert axis.get_ylim() == (-10, 10)

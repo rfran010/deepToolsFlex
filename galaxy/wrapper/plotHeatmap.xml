@@ -117,8 +117,8 @@
         <expand macro="advancedOpt_scaffold">
             <param argument="--classicView" type="boolean"
                 truevalue="--classicView" falsevalue="" checked="false"
-                label="Use classic deepTools 3.5.6 rendering"
-                help="Restores v3 label, tick, profile color, legend, and tight-canvas behavior while retaining current matrix compatibility." />
+                label="Use classic deepTools 3 rendering"
+                help="Uses compact panel spacing and deepTools 3 profile strokes, labels, ticks, colors, and legends with current matrix files." />
             <param argument="--truncateLabels" type="select"
                 label="Truncate long sample and region labels"
                 help="Limits scale with panel dimensions: 16 characters per 4 cm before the ellipsis. Smart extracts shared file-name structure and displays only the unique components for subsequent labels.">

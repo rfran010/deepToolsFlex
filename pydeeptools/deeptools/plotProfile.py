@@ -653,7 +653,8 @@ class Profile:
                         style = {'linestyle': STRAND_STYLES.get(self.sample_kinds[column], '-'),
                                  'band_alpha': 0.12}
                     plot_single(ax, sub_matrix['matrix'], self.averagetype, color,
-                                label, plot_type=self.plot_type, **style)
+                                label, plot_type=self.plot_type,
+                                classic_view=self.classic_view, **style)
                 if self.overlay_strands:
                     overlay_handles.append(Line2D([], [], color=pltcolors.to_rgba(color), label=label))
             totalWidth = sub_matrix['matrix'].shape[1]

@@ -115,8 +115,10 @@ exons.
 Plot compatibility and labels
 -----------------------------
 
-``plotHeatmap`` and ``plotProfile`` provide ``--classicView`` for deepTools 3.5.6-style
-rendering. Profile compatibility covers line, fill, error-band, heatmap, and hexbin modes.
+``plotHeatmap`` and ``plotProfile`` provide ``--classicView`` for deepTools 3-style
+rendering, with 1.5-point profile curves. Classic heatmaps use compact panel spacing
+and reserve extra room wherever the profile scale labels are visible. Profile
+compatibility covers line, fill, error-band, heatmap, and hexbin modes.
 ``--truncateLabels {always,never,auto,smart}`` remains authoritative in classic mode, using
 16 retained characters per 4 cm for samples and regions, followed by ``...`` when truncated.
 Replicate labels are separately controlled by ``--replicateLabels``. Explicit
