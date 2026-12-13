@@ -1,5 +1,6 @@
 import os
 import tempfile
+from itertools import pairwise
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -7,7 +8,6 @@ import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.testing.compare import compare_images
-from PIL import Image
 
 import deeptools.plotHeatmap
 import deeptools.plotProfile
@@ -338,18 +338,40 @@ def test_plotHeatmap_colors_invalid():
         cleanup(plotfile)
 
 
-def test_plotHeatmap_classic_view_matches_v3_layout():
-    """The compatibility view retains the tight deepTools 3.5.6 canvas."""
-    args = (
-        f"--matrixFile {TEST_DATA}/computeMatrix_result1.gz "
-        "--classic-view"
-    ).split()
-    plotfile = run_plotHeatmap(args)
-    try:
-        with Image.open(plotfile) as image:
-            assert image.size == (401, 2165)
-    finally:
-        cleanup(plotfile)
+def test_classic_heatmap_compacts_panels_and_leaves_room_for_scale_groups(tmp_path, monkeypatch):
+    layouts = []
+
+    def capture_layout(*args, **kwargs):
+        figure = plt.gcf()
+        canvas = FigureCanvasAgg(figure)
+        canvas.draw()
+        profiles = [ax for ax in figure.axes if ax.lines]
+        gutters = [right.bbox.x0 - left.bbox.x1 for left, right in pairwise(profiles)]
+        first_heatmap = next(ax for ax in figure.axes if ax.images)
+        renderer = canvas.get_renderer()
+        profile_gap = profiles[0].xaxis.get_tightbbox(renderer).y0 - first_heatmap.bbox.y1
+        layouts.append((profiles, gutters, profile_gap, renderer, kwargs))
+
+    monkeypatch.setattr(plt, "savefig", capture_layout)
+    args = [
+        "--matrixFile", f"{TEST_DATA}/computeMatrixOperations.mat.gz",
+        "--outFileName", str(tmp_path / "heatmap.png"), "--whatToShow", "plot and heatmap",
+        "--scaleGroups", "A", "A", "A", "A", "B", "B", "B", "B", "--labelRotation", "1",
+    ]
+    deeptools.plotHeatmap.main(args)
+    deeptools.plotHeatmap.main([*args, "--classic-view"])
+    modern, modern_gutters, modern_profile_gap, _, _ = layouts[0]
+    classic, classic_gutters, classic_profile_gap, renderer, save_options = layouts[1]
+
+    assert classic[0].lines[0].get_linewidth() == 1.5
+    assert modern[0].lines[0].get_linewidth() == 0.8
+    assert save_options["bbox_inches"] == "tight"
+    assert 0 < classic_profile_gap < modern_profile_gap
+    assert classic_gutters[0] < modern_gutters[0]
+    assert classic_gutters[3] > max(classic_gutters[0], classic_gutters[4])
+    assert [bool(axis.get_yticklabels()) for axis in classic] == [True, False, False, False] * 2
+    assert classic[4].yaxis.get_tightbbox(renderer).x0 > classic[3].bbox.x1
+    assert [axis.get_ylim() for axis in classic] == [axis.get_ylim() for axis in modern]
 
 
 def test_truncate_label_appends_ellipsis_after_limit():
