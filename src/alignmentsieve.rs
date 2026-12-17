@@ -216,6 +216,8 @@ pub fn r_alignmentsieve(
                     let tid = shifted.tid() as usize;
                     write_bed_line(&shifted, &chrom_names[tid], chrom_sizes[tid], bw);
                 }
+            } else {
+                filtered_reads += 1;
             }
         }
     } else {

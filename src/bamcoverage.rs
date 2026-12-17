@@ -1,5 +1,8 @@
 use crate::calc::median;
-use crate::covcalc::{Region, bam_pileup, parse_regions, region_divider};
+use crate::covcalc::{
+    Region, align_region_bins, bam_normalization_stats, bam_pileup, full_binned_total,
+    parse_regions, region_divider,
+};
 use crate::filehandler::{bam_ispaired, is_bed_or_gtf, read_bedfile, write_covfile};
 use crate::filtering::Alignmentfilters;
 use crate::normalization::scale_factor;
@@ -13,7 +16,13 @@ use std::fs::File;
 use std::io::BufReader;
 use std::io::prelude::*;
 
-#[pyfunction]
+#[pyfunction(signature = (
+    bamifile, ofile, ofiletype, norm, effectivegenomesize, scalefactor, mnase, _offset,
+    extendreads, extendreadslen, centerreads, filterrnastrand, blacklist, _ignorechr,
+    skipnoncovregions, smoothlength, binsize, minmappingquality, samflaginclude, samflagexclude,
+    minfraglen, maxfraglen, nproc, supregion, verbose, collapse, transform, transform_pseudocount,
+    absolutely_not=false
+))]
 pub fn r_bamcoverage(
     py: Python,
     // input and output
@@ -48,6 +57,7 @@ pub fn r_bamcoverage(
     collapse: bool,
     transform: &str,
     transform_pseudocount: &str,
+    absolutely_not: bool,
 ) -> PyResult<()> {
     let offsetv: Vec<i32> = _offset.extract(py).expect("Failed to retrieve offset");
 
@@ -74,20 +84,12 @@ pub fn r_bamcoverage(
                 pyo3::exceptions::PyValueError::new_err(e.to_string())
             })?;
     // A preset scale factor (--scaleFactor) does not need the effective genome size.
-    if norm_method == crate::normalization::Normalization::Rpgc
-        && effectivegenomesize == 0
-        && scalefactor == 1.0
-    {
+    if norm_method == crate::normalization::Normalization::Rpgc && effectivegenomesize == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             crate::normalization::NormalizationError::MissingEffectiveGenomeSize.to_string(),
         ));
     }
-    if norm_method != crate::normalization::Normalization::None && scalefactor != 1.0 {
-        println!(
-            "Warning: You have set a normalization option ({}), but also a scale factor. Only the scale factor will be used",
-            norm
-        );
-    }
+
     if mnase && offset != (0, 0) {
         println!("Warning: Both MNase and offset are set. The offset will be ignored !");
     }
@@ -111,6 +113,7 @@ pub fn r_bamcoverage(
         println!("Chromosomes to ignore for normalization: {:?}", ignorechr);
     }
 
+    let normalization_fragment_limits = (minfraglen, maxfraglen);
     // if mnase, set the min / max fragment lengths if these are not set.
     if mnase {
         if minfraglen == 0 {
@@ -140,7 +143,13 @@ pub fn r_bamcoverage(
         println!("Sample: {} is-paired: {}", bamifile, ispe);
     }
     // Parse regions & calculate coverage
-    let (regions, chromsizes) = parse_regions(supregion, vec![bamifile]);
+    let (mut regions, chromsizes) = parse_regions(supregion, vec![bamifile])
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let requested_range = (supregion != "None").then(|| {
+        let region = &mut regions[0];
+        let length = chromsizes[&region.chrom];
+        align_region_bins(region, binsize, length, smoothlength)
+    });
     let regionblocks = region_divider(&regions);
 
     // If there is a blacklist, read it.
@@ -174,8 +183,16 @@ pub fn r_bamcoverage(
     );
     // If extendreads, extendreadslen & ispe, we need a pass over the bamfile already now to get the mean fraglen.
     if filters.extendreads && filters.extendreadslen == 0 && ispe {
-        // We need a pass over the bamfile already to get the mean fragment length.
-        filters.set_extendreadslen(bamifile, nproc, &regions);
+        let full_regions = if requested_range.is_some() {
+            Some(
+                parse_regions("None", vec![bamifile])
+                    .map_err(pyo3::exceptions::PyValueError::new_err)?
+                    .0,
+            )
+        } else {
+            None
+        };
+        filters.set_extendreadslen(bamifile, nproc, full_regions.as_ref().unwrap_or(&regions));
         if verbose {
             println!(
                 "fragment length for read extension set as: {}",
@@ -193,7 +210,7 @@ pub fn r_bamcoverage(
                 nproc, e
             )
         });
-    let (bg, mapped, _unmapped, readlen, fraglen) = pool.install(|| {
+    let (bg, mapped, _unmapped, readlen, fraglen, binned_total) = pool.install(|| {
         regionblocks
             .par_iter()
             .map(|i| {
@@ -209,23 +226,44 @@ pub fn r_bamcoverage(
                     false,
                     true,
                     smoothlength,
+                    false,
                 )
             })
             .reduce(
-                || (vec![], 0, 0, vec![], vec![]),
-                |(mut _bg, mut _mapped, mut _unmapped, mut _readlen, mut _fraglen),
-                 (bg, mapped, unmapped, readlen, fraglen)| {
+                || (vec![], 0, 0, vec![], vec![], 0),
+                |(mut _bg, mut _mapped, mut _unmapped, mut _readlen, mut _fraglen, total),
+                 (bg, mapped, unmapped, readlen, fraglen, binned_total)| {
                     _bg.extend(bg);
                     _readlen.extend(readlen);
                     _fraglen.extend(fraglen);
                     _mapped += mapped;
                     _unmapped += unmapped;
 
-                    (_bg, _mapped, _unmapped, _readlen, _fraglen)
+                    (
+                        _bg,
+                        _mapped,
+                        _unmapped,
+                        _readlen,
+                        _fraglen,
+                        total + binned_total,
+                    )
                 },
             )
     });
 
+    let (mapped, readlen) = if norm_method != crate::normalization::Normalization::None
+        && (supregion != "None" || mnase)
+    {
+        let mut normalization_filters = filters.clone();
+        (
+            normalization_filters.minfraglen,
+            normalization_filters.maxfraglen,
+        ) = normalization_fragment_limits;
+        bam_normalization_stats(bamifile, &ignorechr, &normalization_filters)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?
+    } else {
+        (mapped, readlen)
+    };
     let mut readlen = median(readlen);
     if filters.extendreads {
         if verbose {
@@ -248,9 +286,20 @@ pub fn r_bamcoverage(
     } else {
         None
     };
+    let binned_total = if norm_method == crate::normalization::Normalization::Bpm
+        && requested_range.is_some()
+    {
+        let (regions, _) = parse_regions("None", vec![bamifile])
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let blocks = region_divider(&regions);
+        pool.install(|| full_binned_total(bamifile, &blocks, binsize, ispe, &ignorechr, &filters))
+    } else {
+        binned_total
+    };
     let sf = scale_factor(
         norm_method,
         mapped,
+        binned_total,
         binsize,
         effectivegenomesize,
         readlen,
@@ -291,15 +340,12 @@ pub fn r_bamcoverage(
                                 l, e
                             )
                         }),
-                        value: (fields[3].parse::<f32>().unwrap_or_else(|e| {
+                        value: fields[3].parse::<f32>().unwrap_or_else(|e| {
                             panic!(
                                 "Failed to parse coverage value in bedgraph line '{}': {}",
                                 l, e
                             )
-                        }) * sf
-                            * 100.0)
-                            .round()
-                            / 100.0,
+                        }) * sf,
                     },
                 ))
             }
@@ -309,6 +355,13 @@ pub fn r_bamcoverage(
         println!("Writing output to: {}", ofile);
     }
 
+    let lines = lines.filter_map(|(chrom, mut value)| {
+        if let Some(bounds) = &requested_range {
+            value.start = value.start.max(bounds.start);
+            value.end = value.end.min(bounds.end);
+        }
+        (value.start < value.end).then_some((chrom, value))
+    });
     write_covfile(
         lines,
         ofile,
@@ -316,6 +369,7 @@ pub fn r_bamcoverage(
         chromsizes,
         transform,
         transform_pseudocount,
+        absolutely_not,
     )?;
     Ok(())
 }

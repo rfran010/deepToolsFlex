@@ -39,7 +39,7 @@ def parseArguments():
     general.add_argument('--filterMetrics',
                          metavar="FILE.log",
                          default="None",
-                         help="The number of entries in total and filtered are saved to this file")
+                         help="Write the total number of reads and the number remaining after filtering and shifting.")
 
     general.add_argument('--filteredOutReads',
                           metavar="filtered.bam",
@@ -72,7 +72,7 @@ def parseArguments():
 
     general.add_argument('--ATACshift',
                          action='store_true',
-                         help='Shift the produced BAM file or BEDPE regions as commonly done for ATAC-seq. This is equivalent to --shift 4 -5 5 -4.')
+                         help='Shift the produced BAM file or BEDPE regions as commonly done for ATAC-seq. This is equivalent to --shift 4 -5 5 -4. An explicit --shift takes precedence.')
 
     general.add_argument('--keepTags',
                          action='extend',
@@ -128,7 +128,8 @@ def parseArguments():
                            required=False)
 
     filtering.add_argument('--blackListFileName', '-bl',
-                           help="A BED or GTF file (optionally gzip-compressed) containing regions that should be excluded from all analyses. Filtering is performed at base-pair resolution, so only the portion of a read/fragment that overlaps a blacklisted region is excluded. Please note that you should adjust the effective genome size, if relevant.",
+                           help="One optionally gzip-compressed BED file. Reads whose reference spans overlap a "
+                           "blacklist interval are excluded.",
                            metavar="BED file",
                            nargs="+",
                            default="None",
@@ -173,8 +174,9 @@ def main(args=None):
         args.shift = []
     if args.ATACshift:
         if args.shift:
-            print("Warning! The --ATACshift option is used, but a --shift option is provided as well. The latter will be ignored in favor of 4 -5 5 -4.")
-        args.shift = [4, -5, 5, -4]
+            print("Warning: --shift takes precedence over --ATACshift.")
+        else:
+            args.shift = [4, -5, 5, -4]
 
     for tag in args.keepTags:
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9]', tag):

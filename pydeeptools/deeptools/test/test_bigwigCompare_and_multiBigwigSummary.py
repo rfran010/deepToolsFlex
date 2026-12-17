@@ -1,9 +1,11 @@
+import math
 import os.path
 import tempfile
 from os import unlink
 
 import numpy as np
 import numpy.testing as nt
+import pyBigWig
 
 import deeptools.bigwigCompare as bwComp
 import deeptools.multiBigwigSummary as bwCorr
@@ -68,8 +70,8 @@ def test_bigwigCompare_skipZeroOverZero():
     bwComp.main(args)
     with open(outfile, 'r') as _foo:
         resp = _foo.readlines()
-    expected = ['3R\t100\t200\t-1\n']
-    assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+    assert [line.split()[:3] for line in resp] == [["3R", "100", "200"], ["chr_cigar", "0", "50"]]
+    nt.assert_allclose([float(line.split()[3]) for line in resp], [-1, math.log2(3 / 5)], rtol=2e-6)
     unlink(outfile)
 
 
@@ -117,8 +119,14 @@ def test_multiBigwigSummary_gtf():
     matrix = resp['matrix']
     labels = resp['labels']
     nt.assert_equal(labels, ['test1.bw.bw', 'test1.bw.bw'])
-    nt.assert_allclose(matrix, np.array([[27.475, 27.475],
-                                         [27.31248719, 27.31248719]]))
+    with pyBigWig.open(BIGWIG_C) as track, open(f"{ROOT}/test.gtf") as regions:
+        expected = []
+        for line in regions:
+            cols = line.split("\t")
+            if len(cols) >= 5 and cols[2] == "transcript":
+                values = track.values(cols[0], int(cols[3]) - 1, int(cols[4]))
+                expected.append(np.nanmean(values))
+    nt.assert_allclose(matrix, np.column_stack([expected, expected]))
     unlink(outfile)
 
 

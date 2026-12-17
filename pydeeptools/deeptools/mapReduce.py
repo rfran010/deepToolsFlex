@@ -18,7 +18,7 @@ def mapReduce(staticArgs, func, chromSize,
               transcriptID="transcriptID",
               exonID="exonID",
               transcript_id_designator="transcript_id",
-              self_=None):
+              self_=None, maskBlackList=False):
     """
     Split the genome into parts that are sent to workers using a defined
     number of procesors. Results are collected and returned.
@@ -50,6 +50,7 @@ def mapReduce(staticArgs, func, chromSize,
                     defined regions.
     :param blackListFileName: A list of regions to exclude from all computations.
                               Note that this has genomeChunkLength resolution...
+    :param maskBlackList: Keep the original chunks and pass overlapping blacklist intervals to the worker.
     :param self_: In case mapreduce should make a call to an object
                   the self variable has to be passed.
     :param includeLabels: Pass group and transcript labels into the calling
@@ -96,7 +97,7 @@ def mapReduce(staticArgs, func, chromSize,
             endPos = min(size, startPos + genomeChunkLength)
 
             # Reject a chunk if it overlaps
-            if blackListFileName:
+            if blackListFileName and not maskBlackList:
                 regions = blSubtract(blackList, chrom, [startPos, endPos])
             else:
                 regions = [[startPos, endPos]]
@@ -110,6 +111,9 @@ def mapReduce(staticArgs, func, chromSize,
                 argsList.extend([chrom, reg[0], reg[1]])
                 # add to argument list the static list received the the function
                 argsList.extend(staticArgs)
+                if maskBlackList:
+                    overlaps = blackList.findOverlaps(chrom, *reg) if blackListFileName else ()
+                    argsList.append(sorted((entry[0], entry[1]) for entry in (overlaps or ())))
 
                 # if a bed file is given, append to the TASK list,
                 # a list of bed regions that overlap with the
@@ -259,3 +263,17 @@ def blSubtract(t, chrom, chunk):
         output = [chunk]
 
     return output
+
+
+def unmasked_intervals(start, end, blacklist):
+    """Yield portions of a half-open interval not covered by sorted blacklist ranges."""
+    for left, right in blacklist:
+        if left >= end:
+            break
+        if right <= start:
+            continue
+        if start < left:
+            yield start, left
+        start = right
+    if start < end:
+        yield start, end

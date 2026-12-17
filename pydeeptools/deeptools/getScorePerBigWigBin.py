@@ -22,7 +22,7 @@ def countFragmentsInRegions_worker(chrom, start, end,
                                    bigWigFiles,
                                    stepSize, binLength,
                                    save_data,
-                                   bedRegions=None
+                                   blacklist=(), bedRegions=None
                                    ):
     """ returns the average score in each bigwig file at each 'stepSize'
     position within the interval start, end for a 'binLength' window.
@@ -90,6 +90,13 @@ def countFragmentsInRegions_worker(chrom, start, end,
         warnings.simplefilter("default")
         for reg in regions_to_consider:
             avgReadsArray = []
+            if bedRegions:
+                included = [interval for start, end in reg
+                            for interval in mapReduce.unmasked_intervals(start, end, blacklist)]
+            elif any(left < reg[0][1] and right > reg[0][0] for left, right in blacklist):
+                included = []
+            else:
+                included = reg
 
             for idx, bwh in enumerate(bigwig_handles):
                 if chrom not in bwh.chroms():
@@ -105,14 +112,14 @@ def countFragmentsInRegions_worker(chrom, start, end,
 
                 weights = []
                 scores = []
-                for exon in reg:
+                for exon in included:
                     weights.append(exon[1] - exon[0])
-                    score = bwh.stats(chrom, exon[0], exon[1])
+                    score = bwh.stats(chrom, exon[0], exon[1], exact=True)
 
                     if score is None or score == [None] or np.isnan(score[0]):
                         score = [np.nan]
                     scores.extend(score)
-                avgReadsArray.append(np.average(scores, weights=weights))  # mean of fragment coverage for region
+                avgReadsArray.append(np.average(scores, weights=weights) if weights else np.nan)  # mean of fragment coverage for region
 
             sub_score_per_bin.extend(avgReadsArray)
             rows += 1
@@ -261,6 +268,7 @@ def getScorePerBin(bigWigFiles, binLength,
                                    genomeChunkLength=chunkSize,
                                    bedFile=bedFile,
                                    blackListFileName=blackListFileName,
+                                   maskBlackList=True,
                                    region=region,
                                    numberOfProcessors=numberOfProcessors,
                                    transcriptID=transcriptID,

@@ -8,7 +8,7 @@ from deeptools.parserCommon import existingFile
 
 
 def parseArguments():
-    parentParser = parserCommon.getParentArgParse()
+    parentParser = parserCommon.getParentArgParse(rust_bam=True)
     bamParser = parserCommon.read_options()
     normalizationParser = parserCommon.normalization_options()
     requiredArgs = get_required_args()
@@ -30,7 +30,7 @@ def parseArguments():
             'to better reflect the actual fragment length. *bamCoverage* '
             'offers normalization by scaling factor, Reads Per Kilobase per '
             'Million mapped reads (RPKM), counts per million (CPM), bins per '
-            'million mapped reads (BPM) and 1x depth (reads per genome '
+            'million binned counts (BPM) and 1x depth (reads per genome '
             'coverage, RPGC).\n',
             usage='bamCoverage -b reads.bam -o coverage.bw\n'
             'help: bamCoverage -h / bamCoverage --help',
@@ -88,7 +88,7 @@ def get_optional_args():
                           'of 1 indicates the first base of the alignment (taking alignment orientation '
                           'into account). Likewise, a value of -1 is the last base of the alignment. An '
                           'offset of 0 is not permitted. If two values are specified, then they will be '
-                          'used to specify a range of positions. Note that specifying something like '
+                          'used to specify a range of positions, clipped to the available aligned bases. For example, '
                           '--Offset 5 -1 will result in the 5th through last position being used, which '
                           'is equivalent to trimming 4 bases from the 5-prime end of alignments. Note '
                           'that if you specify --centerReads, the centering will be performed before the '
@@ -206,4 +206,5 @@ def main(args=None):
         args.no_collapse,
         args.transform,
         str(args.transform_pseudocount),
+        args.absolutely_not,
     )

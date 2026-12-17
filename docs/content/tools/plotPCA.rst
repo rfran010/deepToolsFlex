@@ -20,6 +20,17 @@ Principal components represent the directions along which the variation in the d
 
 .. note:: PCA is not designed to identify unknown groupings or clustering and given an unexpected result, it is up to the researcher to determine the experimental or technical reason underlying the principal components.
 
+Current Flex output reports sample scores using standardized features.
+Principal component values and eigenvalues can differ from deepTools 3.5.1
+on the same input.
+
+``--legacy-loadings`` uses regions as observations and samples as variables.
+It standardizes each sample using the sample standard deviation and reports
+the right singular vectors as sample loadings. The output table reports
+squared singular values, following deepTools 3.5.1. Component signs can
+vary between SVD implementations. The input archive format is the same
+for both modes.
+
 Usage example
 ^^^^^^^^^^^^^^^
 

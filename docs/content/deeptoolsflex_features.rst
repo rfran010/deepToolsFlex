@@ -91,15 +91,28 @@ Unstranded ``.`` regions are skipped for directional mapping with a warning.
 Transformations and variation
 -----------------------------
 
-Magnitude handling precedes transformation. Automatic absolute values suit conventional
-positive plus and negative minus tracks; mixed-sign tracks warn. ``--absoluteValues``,
-``--absolutelyNot``, and ``--noNegation`` control exceptional scaled inputs.
+Transformations take absolute signal by default. In ``computeMatrix``,
+absolute values are taken before binning, and the transform is applied after
+replicate and strand summarization. Its scope covers retained bins within
+each output sample (local) or across all output samples (global). NaNs are
+excluded from those statistics. ``--absolutely-not`` preserves input signs. Mixed-sign inputs and
+negative inputs used with ``--absolutely-not`` emit warnings.
+The three percent transforms use the observed minimum ``lo`` and maximum
+``hi`` for the selected scope.
 
-``--transform`` supports none, log2, log10, z-score, and 0--100 scaling with configurable
-pseudocount and local/global scope. Sense begins at zero and remains positive; antisense is
-inverted, begins at zero, and extends negative. ``--replicateVariation sd`` or ``sem``
-writes an optional per-region, per-bin companion matrix and requires real replicates.
-It is therefore incompatible with ``--replicateSummary none``.
+* ``minmax`` uses ``100 * (x - lo) / (hi - lo)``.
+* ``min`` uses ``100 * (x - lo) / lo``. A zero minimum emits a warning for the affected scope. The output is
+  missing when the scope also contains nonzero data. An all-zero scope stays zero.
+* ``max`` uses ``100 * x / hi``.
+
+Plotters can calculate transform statistics by
+``--scaleGroups`` with ``--transform-scope scaleGroups``.
+
+Stranded z-scores translate the observed minimum of each displayed
+sample to zero and mirror antisense below zero. ``--no-negation`` leaves
+ordinary transformed values. ``--replicateVariation sd`` or ``sem`` writes a
+per-region, per-bin companion matrix and requires real replicates. It is
+incompatible with ``--replicateSummary none``.
 
 Regions and metagene behavior
 -----------------------------
@@ -111,6 +124,57 @@ of interest are not spliced, so divergent-promoter antisense can retain exon bou
 When the chosen GTF identifier (for example, ``gene_name``) occurs at multiple loci,
 chromosome and strand keep those loci as independent metagenes instead of joining their
 exons.
+
+Signal selection and output
+---------------------------
+
+``computeMatrix`` keeps a region when at least one input track has its chromosome.
+Standard chromosome aliases such as ``1`` and ``chr1`` are resolved per track.
+A chromosome absent from a track emits a warning and contributes missing values
+to replicate summaries. ``--missingDataAsZero`` fills gaps within covered
+chromosomes. BED ``# label`` separators after region records label the
+preceding group.
+
+Matrix thresholds apply to unscaled signal before transformation and antisense
+negation. ``--skipZeros`` ignores missing cells and removes rows with no nonzero
+scaled raw signal. Signed values that cancel still carry signal. Signal-based
+sorting uses the scaled output values. For legacy matrix files, plotting still
+honors stored thresholds using their original behavior.
+
+BAM coverage normalization uses genome-wide read counts even with ``--region``.
+An explicit ``--scaleFactor`` multiplies the normalization factor. Track z-scores
+weight each bedGraph interval by its length, so collapsing adjacent equal bins
+leaves the result equivalent.
+
+The Rust-backed tools accept one BED blacklist. BAM filtering excludes
+reads whose reference spans overlap a blacklisted interval. Coverage track
+bins keep their genomic coordinates and use NaN in bedGraph or an
+uncovered interval in bigWig. Matrix and BED summary rows remain eligible.
+Blacklisted bases contribute no signal to matrix bins, and a fully
+masked bin is missing.
+
+BPM uses the genome-wide sum of eligible unsmoothed bin counts, including
+when ``--region`` limits the output.
+
+Compatibility with deepTools 3
+------------------------------
+
+``multiBamSummary`` writes float32 values and padded UTF-8 byte rows for
+labels in its NPZ archives. Flex plotters also accept the float64 matrices and
+Unicode label arrays used in older archives. Scripts reading the archives
+directly should decode the label rows and strip trailing NUL bytes.
+
+The current ``plotPCA`` computes sample scores after standardizing features,
+with eigenvalues derived from the squared singular values divided by the
+number of observations minus one. The 3.5.1 output used feature loadings by
+default, so the plotted values and eigenvalues can differ on the same input.
+Use ``plotPCA --legacy-loadings`` for the deepTools 3.5.1 orientation,
+sample loadings, and squared singular values.
+
+``bamCompare --normalizeUsing`` normalizes each BAM separately and disables
+read-count matching. The Rust-backed coverage commands use ``--samFlagExclude 1024``
+for BAMs that already have duplicates marked. SES scaling and the retired
+``computeGCBias`` and ``correctGCBias`` CLI entries are unavailable in this release.
 
 Plot compatibility and labels
 -----------------------------

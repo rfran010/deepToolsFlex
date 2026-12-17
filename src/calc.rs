@@ -29,7 +29,11 @@ pub fn mean_float(fvec: &[&f32]) -> f32 {
             count += 1;
         }
     }
-    if count == 0 { 0.0 } else { (sum / count as f64) as f32 }
+    if count == 0 {
+        0.0
+    } else {
+        (sum / count as f64) as f32
+    }
 }
 
 pub fn median_float(fvec: &[&f32]) -> f32 {
@@ -125,13 +129,13 @@ pub fn calc_ratio(
             let num: f32 = (cov1 * *sf1) + *pseudocount1;
             let den: f32 = (cov2 * *sf2) + *pseudocount2;
             let fcov: f32 = (num / den).log2();
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         "ratio" => {
             let num: f32 = (cov1 * *sf1) + *pseudocount1;
             let den: f32 = (cov2 * *sf2) + *pseudocount2;
             let fcov: f32 = num / den;
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         "reciprocal_ratio" => {
             // a/b if a/b >= 1, else -b/a (negative fold change), as in the
@@ -140,34 +144,34 @@ pub fn calc_ratio(
             let den: f32 = (cov2 * *sf2) + *pseudocount2;
             let ratio: f32 = num / den;
             if ratio >= 1.0 {
-                return (ratio * 100.0).round() / 100.0;
+                return ratio;
             } else {
                 let fcov: f32 = -den / num;
-                return (fcov * 100.0).round() / 100.0;
+                return fcov;
             }
         }
         "subtract" => {
             // No pseudocount, as in 3.5.x (it only shifted the output by p1 - p2).
             let fcov: f32 = (cov1 * *sf1) - (cov2 * *sf2);
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         // The remaining operations output the scaled signal(s) without any
         // pseudocount (the --pseudocount help: only used with log2 / ratio).
         "first" => {
             let fcov: f32 = cov1 * *sf1;
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         "second" => {
             let fcov: f32 = cov2 * *sf2;
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         "add" => {
             let fcov: f32 = (cov1 * *sf1) + (cov2 * *sf2);
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         "mean" => {
             let fcov: f32 = ((cov1 * *sf1) + (cov2 * *sf2)) / 2.0;
-            return (fcov * 100.0).round() / 100.0;
+            return fcov;
         }
         _ => {
             // The CLI restricts --operation to the eight choices above.
@@ -191,4 +195,33 @@ pub fn deseq_scalefactors(array2: &Array2<f32>) -> Array1<f32> {
         })
         .collect();
     medians.mapv(|x| 1.0 / x.exp())
+}
+
+#[cfg(any(feature = "python", test))]
+pub(crate) fn scale_signal_percent(method: &str, value: f64, minimum: f64, maximum: f64) -> f64 {
+    let (anchor, denominator) = match method {
+        "minmax" => (minimum, maximum - minimum),
+        "min" => (minimum, minimum),
+        "max" => (0.0, maximum),
+        _ => unreachable!("Unexpected percent scaling method: {method}"),
+    };
+    if denominator != 0.0 {
+        100.0 * (value - anchor) / denominator
+    } else if method == "min" && maximum != 0.0 {
+        f64::NAN
+    } else {
+        0.0
+    }
+}
+
+#[cfg(feature = "python")]
+pub(crate) fn warn_zero_minimum(minimum: f64, maximum: f64, scope: &str) {
+    if minimum == 0.0 {
+        let outcome = if maximum == 0.0 {
+            "The data are all zero and remain zero."
+        } else {
+            "Division by zero is undefined, so the transformed values are missing."
+        };
+        eprintln!("WARNING: --transform min observed a zero minimum for {scope}. {outcome}");
+    }
 }

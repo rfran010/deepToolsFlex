@@ -3,7 +3,23 @@
 bigwigAverage
 =============
 
-Use ``--transform`` to apply ``log2``, ``log10``, ``zscore``, or 0--100 ``minmax`` scaling to the final averaged signal before it is written. ``--transform-pseudocount auto`` uses half the smallest positive finite magnitude; ``none`` and non-negative numeric values are also accepted.
+``--transform`` applies ``log2``, ``log10``, ``zscore``, ``minmax``,
+``min``, or ``max`` to the final output signal. Transformation starts with
+absolute magnitudes by default. Mixed signs trigger a warning since these
+can indicate prior transformation. ``--absolutely-not`` preserves signed
+input values and warns if they include negatives. The default transform,
+``none``, leaves the signal unchanged.
+
+``minmax`` maps the observed minimum and maximum to 0 and 100.
+``min`` expresses the distance from the observed minimum as a percentage
+of that minimum. ``max`` expresses the value as a percentage of the
+observed maximum. Log transforms accept ``--transform-pseudocount none``, ``auto``
+(half the smallest positive finite value), or a non-negative number.
+
+Output z-score statistics weight each interval by its base count.
+
+Blacklist-overlapping bins retain their coordinates. They are written as
+NaN in bedGraph and as missing intervals in bigWig.
 
 .. argparse::
    :ref: deeptools.bigwigAverage.parse_arguments

@@ -80,13 +80,13 @@
                 $advancedOpt.missingDataAsZero
                 --binSize $advancedOpt.binSize
 
-                #if $advancedOpt.minThreshold:
+                #if str($advancedOpt.minThreshold).strip() not in ('', 'None'):
                     --minThreshold $advancedOpt.minThreshold
                 #end if
-                #if $advancedOpt.maxThreshold:
+                #if str($advancedOpt.maxThreshold).strip() not in ('', 'None'):
                     --maxThreshold $advancedOpt.maxThreshold
                 #end if
-                #if $advancedOpt.scale:
+                #if str($advancedOpt.scale).strip() not in ('', 'None'):
                     --scale $advancedOpt.scale
                 #end if
 
@@ -159,9 +159,9 @@
                     <option value="center">center of region</option>
                 </param>
                 <param name="nanAfterEnd" type="boolean" truevalue="--nanAfterEnd" falsevalue=""
-                    label="Discard any values after the region end"
-                    help="This is useful to visualize the region end when not using the
-                    scale-regions mode and when the reference-point is set to the TSS. (--nanAfterEnd)"/>
+                    label="Mask signal beyond region boundaries"
+                    help="With TSS or TES, mask signal beyond the opposite boundary.
+                    With center, mask outside both boundaries. (--nanAfterEnd)"/>
                 <param name="beforeRegionStartLength" type="integer" value="500" min="1"
                     label="Distance upstream of the start site of the regions defined in the region file"
                     help="If the regions are genes, this would be the distance upstream of the transcription start site. (--beforeRegionStartLength)"/>
@@ -196,34 +196,29 @@
             </param>
 
             <param name="missingDataAsZero" type="boolean" truevalue="--missingDataAsZero" falsevalue="" checked="False"
-                label="Convert missing values to 0?"
-                help="If set to 'yes', missing values (NAs) are converted
-                    to 0. If you want to use clustering with plotHeatmap
-                    or plotProfile, set this to 'yes'.
-                        The default is to ignore missing values, which will be
-                        depicted as black areas once a heatmap is created.
-                        (--missingDataAsZero)"/>
+                label="Fill missing signal bins with zeros?"
+                help="Fill gaps on chromosomes present in the signal track.
+                    A chromosome absent from the track remains missing. (--missingDataAsZero)"/>
 
-            <expand macro="skipZeros"/>
+            <param argument="--skipZeros" type="boolean" truevalue="--skipZeros" falsevalue=""
+                label="Skip zero and missing rows"
+                help="Removes rows with no nonzero scaled raw signal. Retains rows with signed values that cancel."/>
 
             <param name="minThreshold" type="float" optional="true"
                 label="Minimum threshold"
-                help="Any region containing a value that is equal or less than this numeric
-                value will be skipped. This is useful to skip, for example, genes where the
-                read count is zero for any of the bins which could be the result of
-                unmappable areas and can bias the overall results. (--minThreshold)"/>
+                help="Skip a region if any value is at or below this limit. Zero is valid.
+                Uses unscaled signal. Regions with missing bins bypass this filter. (--minThreshold)"/>
             <param name="maxThreshold" type="float" optional="true"
                 label="Maximum threshold"
-                help="Any region containing a value that is equal or higher that this
-                numeric value will be skipped. The max threshold is useful to skip those
-                few regions with very high read counts (e.g. major satellites) that may
-                bias the average values. (--maxThreshold)"/>
+                help="Skip a region if any value is at or above this limit. Zero is valid.
+                Uses unscaled signal. Regions with missing bins bypass this filter. (--maxThreshold)"/>
             <param name="scale" type="float" optional="true" label="Scaling factor"
-                help="If set, all values are multiplied by this number. (--scale)"/>
+                help="Multiply the output signal by this number. Signal sorting and Skip zero and
+                missing rows also use scaled values. (--scale)"/>
 
             <expand macro="gtf_options"/>
 
-            <expand macro="blacklist"/>
+            <expand macro="rust_blacklist"/>
         </expand>
     </inputs>
     <outputs>
@@ -264,6 +259,20 @@
             <param name="advancedOpt|showAdvancedOpt" value="yes"/>
             <param name="mode|mode_select" value="scale-regions"/>
             <output name="outFileName" file="computeMatrix_result3.gz" ftype="deeptools_compute_matrix_archive" compare="sim_size"/>
+        </test>
+        <test expect_failure="true">
+            <param name="regionsFiles_0|regionsFile" value="computeMatrix2.bed" ftype="bed"/>
+            <param name="multibigwig_conditional|orderMatters" value="No"/>
+            <param name="multibigwig_conditional|bigwigfiles" value="computeMatrix2.bw" ftype="bigwig"/>
+            <param name="advancedOpt|showAdvancedOpt" value="yes"/>
+            <param name="mode|mode_select" value="reference-point"/>
+            <param name="advancedOpt|binSize" value="10"/>
+            <param name="mode|beforeRegionStartLength" value="10"/>
+            <param name="mode|afterRegionStartLength" value="10"/>
+            <param name="advancedOpt|maxThreshold" value="0"/>
+            <assert_stderr>
+                <has_text text="All regions were removed by --skipZeros or matrix thresholds."/>
+            </assert_stderr>
         </test>
     </tests>
   <help>
@@ -306,8 +315,8 @@ You can select as many score (bigWig) files as you like. Simply use the Shift an
 The multitude of parameters can seem daunting at first - here are the options that we tend to tune most often:
 
 * ``bin Size`` -- The default value works well most of the time, but if you want to have a more finely grained image, decrease the default value (but not smaller than your bigWig file(s)' bin size). If you want to reduce the computation time, increase it.
-* ``Skip zeros`` -- useful to avoid completely blank lines in the heatmap.
-* ``Convert missing values to 0?`` -- If you want to identify clusters of similar regions in an unsupervised fashion using ``plotHeatmap`` and/or ``plotProfile``, you should definitely set this to 'yes'.
+* ``Skip zeros`` removes rows with no nonzero scaled raw signal. Signed values that cancel are retained.
+* ``Fill missing signal bins with zeros?`` fills gaps within a chromosome present in a signal track. The tool warns when a track lacks a chromosome. That track contributes missing values, and a region can remain when another track has the chromosome.
 
 
 Output files

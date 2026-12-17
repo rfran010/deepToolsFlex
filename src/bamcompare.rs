@@ -1,5 +1,8 @@
 use crate::calc::{calc_ratio, median};
-use crate::covcalc::{Region, TempZip, bam_pileup, parse_regions, region_divider};
+use crate::covcalc::{
+    Region, TempZip, align_region_bins, bam_normalization_stats, bam_pileup, full_binned_total,
+    parse_regions, region_divider,
+};
 use crate::filehandler::{bam_ispaired, is_bed_or_gtf, read_bedfile, write_covfile};
 use crate::filtering::Alignmentfilters;
 use crate::normalization::scale_factor_bamcompare;
@@ -14,7 +17,13 @@ use std::io::BufReader;
 use std::io::prelude::*;
 use tempfile::TempPath;
 
-#[pyfunction]
+#[pyfunction(signature = (
+    bamifile1, bamifile2, ofile, ofiletype, norm, effective_genome_size, scalefactorsmethod,
+    given_sf1, given_sf2, operation, pseudocount1, pseudocount2, extendreads, extendreadslen,
+    centerreads, blacklist, minmappingquality, samflaginclude, samflagexclude, minfraglen,
+    maxfraglen, nproc, _ignorechr, skip_non_covered_regions, skip_zero_over_zero, binsize,
+    smoothlength, supregion, verbose, collapse, transform, transform_pseudocount, absolutely_not=false
+))]
 pub fn r_bamcompare(
     py: Python,
     // input and output
@@ -26,8 +35,8 @@ pub fn r_bamcompare(
     norm: &str,
     effective_genome_size: u64,
     scalefactorsmethod: &str,
-    given_sf1: f32,
-    given_sf2: f32,
+    given_sf1: Option<f32>,
+    given_sf2: Option<f32>,
     operation: &str,
     pseudocount1: f32,
     pseudocount2: f32,
@@ -46,11 +55,13 @@ pub fn r_bamcompare(
     skip_non_covered_regions: bool,
     skip_zero_over_zero: bool,
     binsize: u32,
+    smoothlength: u32,
     supregion: &str,
     verbose: bool,
     collapse: bool,
     transform: &str,
     transform_pseudocount: &str,
+    absolutely_not: bool,
 ) -> PyResult<()> {
     let ispe1 = bam_ispaired(bamifile1);
     let ispe2 = bam_ispaired(bamifile2);
@@ -64,7 +75,13 @@ pub fn r_bamcompare(
         .expect("Failed to retrieve ignorechr.");
 
     // Parse regions & calculate coverage. Note that
-    let (regions, chromsizes) = parse_regions(supregion, vec![bamifile1, bamifile2]);
+    let (mut regions, chromsizes) = parse_regions(supregion, vec![bamifile1, bamifile2])
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let requested_range = (supregion != "None").then(|| {
+        let region = &mut regions[0];
+        let length = chromsizes[&region.chrom];
+        align_region_bins(region, binsize, length, smoothlength)
+    });
     let regionblocks = region_divider(&regions);
 
     // If there is a blacklist, read it.
@@ -108,19 +125,27 @@ pub fn r_bamcompare(
             "Error: Extendreads is set, but not to a specific length (and library is single end). Specify the length with the --extendReads parameter."
         );
     }
-    if filter1.extendreads && filter1.extendreadslen == 0 && ispe1 {
+    let infer_extension = filter1.extendreads && filter1.extendreadslen == 0;
+    let full_regions = if infer_extension && requested_range.is_some() {
+        Some(
+            parse_regions("None", vec![bamifile1, bamifile2])
+                .map_err(pyo3::exceptions::PyValueError::new_err)?
+                .0,
+        )
+    } else {
+        None
+    };
+    let extension_regions = full_regions.as_ref().unwrap_or(&regions);
+    if infer_extension {
         // We need a pass over the bamfile already to get the mean fragment length.
-        filter1.set_extendreadslen(bamifile1, nproc, &regions);
+        filter1.set_extendreadslen(bamifile1, nproc, extension_regions);
         if verbose {
             println!(
                 "fragment length for read extension set as: {} for bamfile 1",
                 filter1.extendreadslen
             );
         }
-    }
-    if filter2.extendreads && filter2.extendreadslen == 0 && ispe2 {
-        // We need a pass over the bamfile already to get the mean fragment length.
-        filter2.set_extendreadslen(bamifile2, nproc, &regions);
+        filter2.set_extendreadslen(bamifile2, nproc, extension_regions);
         if verbose {
             println!(
                 "fragment length for read extension set as: {} for bamfile 2",
@@ -147,28 +172,39 @@ pub fn r_bamcompare(
         bamfiles
             .par_iter()
             .map(|(bamfile, ispe, alfilter)| {
-                let (bg, mapped, unmapped, readlen, fraglen) = regionblocks
+                let (bg, mapped, unmapped, readlen, fraglen, binned_total) = regionblocks
                     .par_iter()
                     .map(|i| {
                         bam_pileup(
-                            bamfile, &i, &binsize, &binsize, &ispe, &ignorechr, alfilter, false,
-                            false, true, 0,
+                            bamfile,
+                            &i,
+                            &binsize,
+                            &binsize,
+                            &ispe,
+                            &ignorechr,
+                            alfilter,
+                            false,
+                            false,
+                            true,
+                            smoothlength,
+                            false,
                         )
                     })
                     .reduce(
-                        || (vec![], 0, 0, vec![], vec![]),
-                        |(mut _bg, mut _mapped, mut _unmapped, mut _readlen, mut _fraglen),
-                         (bg, mapped, unmapped, readlen, fraglen)| {
+                        || (vec![], 0, 0, vec![], vec![], 0),
+                        |(mut _bg, mut _mapped, mut _unmapped, mut _readlen, mut _fraglen, total),
+                         (bg, mapped, unmapped, readlen, fraglen, binned_total)| {
                             _bg.extend(bg);
                             _readlen.extend(readlen);
                             _fraglen.extend(fraglen);
                             _mapped += mapped;
                             _unmapped += unmapped;
-                            (_bg, _mapped, _unmapped, _readlen, _fraglen)
+                            (_bg, _mapped, _unmapped, _readlen, _fraglen, total + binned_total)
                         },
                     );
                 ParsedBamFile {
                     bamfile: bamfile,
+                    binned_total,
                     ispe: *ispe,
                     bg: bg,
                     mapped: mapped,
@@ -179,6 +215,34 @@ pub fn r_bamcompare(
             })
             .collect()
     });
+    if supregion != "None"
+        && given_sf1.is_none()
+        && (norm != "None" || scalefactorsmethod == "readCount")
+    {
+        for (coverage, (_, _, filters)) in covcalcs.iter_mut().zip(&bamfiles) {
+            let (mapped, lengths) = bam_normalization_stats(coverage.bamfile, &ignorechr, filters)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?;
+            coverage.mapped = mapped;
+            coverage.readlen = median(lengths);
+        }
+    }
+    if norm == "BPM" && requested_range.is_some() && given_sf1.is_none() {
+        let (regions, _) = parse_regions("None", vec![bamifile1, bamifile2])
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let blocks = region_divider(&regions);
+        for (coverage, (_, paired, filters)) in covcalcs.iter_mut().zip(&bamfiles) {
+            coverage.binned_total = pool.install(|| {
+                full_binned_total(
+                    coverage.bamfile,
+                    &blocks,
+                    binsize,
+                    *paired,
+                    &ignorechr,
+                    filters,
+                )
+            });
+        }
+    }
     // Print out some stats if verbose
     if verbose {
         println!("bamfile\tPE\tmapped\tunmapped\tmed_readlen\tmed_fraglen");
@@ -202,7 +266,7 @@ pub fn r_bamcompare(
         );
     }
     // Calculate scale factors.
-    let sf = if given_sf1 != 0.0 || given_sf2 != 0.0 {
+    let sf = if let (Some(given_sf1), Some(given_sf2)) = (given_sf1, given_sf2) {
         if verbose {
             println!("Using given scale factors: {} and {}", given_sf1, given_sf2);
         }
@@ -216,6 +280,7 @@ pub fn r_bamcompare(
         let norm_method: crate::normalization::Normalization = norm.parse().map_err(to_py)?;
         let stats = |i: usize| crate::normalization::SampleStats {
             mapped: covcalcs[i].mapped,
+            binned_total: covcalcs[i].binned_total,
             readlen: covcalcs[i].readlen,
         };
         let (sf1, sf2) = scale_factor_bamcompare(
@@ -357,6 +422,16 @@ pub fn r_bamcompare(
                 end0, end1
             );
 
+            if cov0.is_nan() || cov1.is_nan() {
+                return Some((
+                    chr0.to_string(),
+                    Value {
+                        start: start0,
+                        end: end0,
+                        value: f32::NAN,
+                    },
+                ));
+            }
             if skip_zero_over_zero && cov0 == 0.0 && cov1 == 0.0 {
                 return None;
             } else if skip_non_covered_regions && cov0 == 0.0 {
@@ -373,7 +448,7 @@ pub fn r_bamcompare(
                     &pseudocount2,
                     operation,
                 );
-                Some((
+                (!cov.is_nan()).then_some((
                     chr0.to_string(),
                     Value {
                         start: start0,
@@ -387,7 +462,7 @@ pub fn r_bamcompare(
 
     let lines: Box<dyn Iterator<Item = (String, Value)>> = if collapse {
         Box::new(raw_lines.coalesce(|p, c| {
-            if p.1.value == c.1.value && p.0 == c.0 {
+            if p.1.value == c.1.value && p.0 == c.0 && p.1.end == c.1.start {
                 Ok((
                     p.0,
                     Value {
@@ -403,6 +478,13 @@ pub fn r_bamcompare(
     } else {
         Box::new(raw_lines)
     };
+    let lines = lines.filter_map(|(chrom, mut value)| {
+        if let Some(bounds) = &requested_range {
+            value.start = value.start.max(bounds.start);
+            value.end = value.end.min(bounds.end);
+        }
+        (value.start < value.end).then_some((chrom, value))
+    });
     write_covfile(
         lines,
         ofile,
@@ -410,6 +492,7 @@ pub fn r_bamcompare(
         chromsizes,
         transform,
         transform_pseudocount,
+        absolutely_not,
     )?;
     Ok(())
 }
@@ -419,6 +502,7 @@ pub struct ParsedBamFile<'a> {
     pub ispe: bool,
     pub bg: Vec<TempPath>,
     pub mapped: u32,
+    pub binned_total: u64,
     pub unmapped: u32,
     pub readlen: f32,
     pub fraglen: f32,

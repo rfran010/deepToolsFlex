@@ -52,7 +52,7 @@ A detailed sub-commands help is available by typing:
         metavar="",
     )
 
-    parent_parser = parserCommon.getParentArgParse(binSize=False)
+    parent_parser = parserCommon.getParentArgParse(binSize=False, rust_bam=True)
     read_options_parser = parserCommon.read_options()
 
     # bins mode options

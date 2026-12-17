@@ -28,7 +28,7 @@ mod blacklist_index_tests {
         let regions = vec![region("chr1", 100, 200)];
         let idx = BlacklistIndex::from_regions(&regions);
         assert!(idx.contains("chr1", 100));
-        assert!(idx.contains("chr1", 200));
+        assert!(!idx.contains("chr1", 200));
     }
 
     #[test]
@@ -205,7 +205,7 @@ mod alignmentfilters_new_tests {
     }
 
     #[test]
-    fn test_centerreads_alone_enables_manipulate() {
+    fn test_centerreads_alone_leaves_alignment_blocks_unchanged() {
         let af = Alignmentfilters::new(
             None,
             None,
@@ -220,7 +220,7 @@ mod alignmentfilters_new_tests {
             None,
             Some(true),
         );
-        assert!(af.manipulate);
+        assert!(!af.manipulate);
     }
 
     #[test]

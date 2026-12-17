@@ -89,6 +89,10 @@
         </test>
     </tests>
     <help>
+
+When applying a z-score to the output, each interval contributes according to
+its length in bases.
+
 <![CDATA[
 
 What it does

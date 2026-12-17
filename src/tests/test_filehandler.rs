@@ -20,7 +20,10 @@ fn test_metagene_keeps_duplicate_identifiers_on_different_chromosomes_separate()
          GL456350.1\ttest\tgene\t301\t400\t.\t+\t.\tgene_name \"shared\";\n\
          GL456350.1\ttest\texon\t301\t330\t.\t+\t.\tgene_name \"shared\";\n",
     );
-    let chrom_names = ["chr4".to_string(), "GL456350.1".to_string()];
+    let chroms = HashMap::from([
+        ("chr4".to_string(), 1_000),
+        ("GL456350.1".to_string(), 1_000),
+    ]);
     let gtfparse = Gtfparse {
         metagene: true,
         txnid: "gene".to_string(),
@@ -31,8 +34,9 @@ fn test_metagene_keeps_duplicate_identifiers_on_different_chromosomes_separate()
     let (regions, (_, entries)) = read_gtffile(
         &gtf.path().to_string_lossy().into_owned(),
         &gtfparse,
-        chrom_names.iter().collect(),
-    );
+        &chroms,
+    )
+    .unwrap();
 
     assert_eq!(entries, 2);
     assert_eq!(regions.len(), 2);
@@ -130,11 +134,10 @@ fn test_read_bedfile_accepts_and_normalizes_arbitrary_columns() {
 }
 
 #[test]
-#[should_panic(expected = "BED12 exon/metagene functionality requires exactly 12 columns")]
 fn test_metagene_requires_exactly_bed12() {
     let bed = write_bed("chr1\t10\t20\tname\t+\textra\textra\n");
     let chroms = HashMap::from([("chr1".to_string(), 1_000)]);
-    let _ = read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms);
+    assert!(read_bedfile(&bed.path().to_string_lossy().into_owned(), true, &chroms).is_err());
 }
 
 #[test]
@@ -196,6 +199,7 @@ fn test_write_covfile_reports_missing_output_directory() {
             HashMap::new(),
             "none",
             "auto",
+            false,
         )
         .is_err()
     );

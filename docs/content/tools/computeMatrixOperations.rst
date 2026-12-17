@@ -14,6 +14,12 @@ computeMatrixOperations
 Details
 ^^^^^^^
 
+The ``sort`` subcommand can reuse the original region files, including BED
+records without names that received ``RegN`` placeholders. It can match
+those records by coordinates and recognizes inline BED group labels.
+When one region file is supplied for a matrix with one group, it uses
+that matrix's stored group label.
+
 ``computeMatrixOperations`` can perform a variety of operations on one or more files produced by ``computeMatrix`` (N.B., the output is always written to a new file):
 
 +----------------+--------------------------------------------------------------------------------------------------------------------------+

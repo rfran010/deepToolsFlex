@@ -101,7 +101,7 @@ pub fn r_mbams(
                 let ftype = is_bed_or_gtf(r)?;
 
                 match ftype.as_str() {
-                    "gtf" => Ok(read_gtffile(r, &gtfparse, chromsizes.keys().collect())),
+                    "gtf" => read_gtffile(r, &gtfparse, &chromsizes),
                     "bed" => read_bedfile(r, metagene, &chromsizes),
                     _ => panic!("Only .bed and .gtf files are allowed (as determined by the number of columns). File = {}", ftype),
                 }
@@ -148,7 +148,8 @@ pub fn r_mbams(
             );
         }
         let (parsedregions, chromsizes) =
-            parse_regions(supregion, bamfiles.iter().map(|x| x.as_str()).collect());
+            parse_regions(supregion, bamfiles.iter().map(|x| x.as_str()).collect())
+                .map_err(pyo3::exceptions::PyValueError::new_err)?;
         regions = parsedregions;
         // If there is a blacklist, read it.
         if blacklist != "None" {
@@ -233,24 +234,24 @@ pub fn r_mbams(
         bam_ispe_filter
             .par_iter()
             .map(|(bamfile, ispe, filter)| {
-                let (bg, _mapped, _unmapped, _readlen, _fraglen) = regionblocks
+                let (bg, _mapped, _unmapped, _readlen, _fraglen, _binned_total) = regionblocks
                     .par_iter()
                     .map(|i| {
                         bam_pileup(
                             bamfile, &i, &binsize, &binstep, &ispe, &ignorechr, filter, false,
-                            gene_mode, false, 0,
+                            gene_mode, false, 0, false,
                         )
                     })
                     .reduce(
-                        || (vec![], 0, 0, vec![], vec![]),
-                        |(mut _bg, mut _mapped, mut _unmapped, mut _readlen, mut _fraglen),
-                         (bg, mapped, unmapped, readlen, fraglen)| {
+                        || (vec![], 0, 0, vec![], vec![], 0),
+                        |(mut _bg, mut _mapped, mut _unmapped, mut _readlen, mut _fraglen, total),
+                         (bg, mapped, unmapped, readlen, fraglen, binned_total)| {
                             _bg.extend(bg);
                             _readlen.extend(readlen);
                             _fraglen.extend(fraglen);
                             _mapped += mapped;
                             _unmapped += unmapped;
-                            (_bg, _mapped, _unmapped, _readlen, _fraglen)
+                            (_bg, _mapped, _unmapped, _readlen, _fraglen, total + binned_total)
                         },
                     );
                 bg

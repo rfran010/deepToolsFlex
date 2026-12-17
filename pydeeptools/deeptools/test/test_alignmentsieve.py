@@ -17,7 +17,6 @@ BAMFILEFILT_OUT1 = str(ROOT / "alignmentSieve1.filtered.bam")
 BAMFILE_OUT2 = str(ROOT / "alignmentSieve2.bam")
 BAMFILE_OUT3 = str(ROOT / "alignmentSieve3.bam")
 BAMFILE_OUT4 = str(ROOT / "alignmentSieve4.bam")
-BAMFILE_OUT5 = str(ROOT / "alignmentSieve5.bam")
 BAMFILE_OUT6 = str(ROOT / "alignmentSieve6.bam")
 BAMFILE_OUT7 = str(ROOT / "alignmentSieve7.bam")
 BAMFILE_OUT8 = str(ROOT / "alignmentSieve8.bam")
@@ -124,7 +123,16 @@ def test_alsieve_blacklist():
     args = f"--bam {BAMFILE_IN} -bl {BL_IN} -o {output_bam_file} --minMappingQuality 10 --shift 1 -2 3 -4".split()
     aln_seive.main(args)
 
-    _assert_equals(BAMFILE_OUT5, output_bam_file)
+    with open(BL_IN) as handle:
+        intervals = [(chrom, int(start), int(end)) for chrom, start, end, *_ in
+                     (line.split() for line in handle if line.strip() and not line.startswith("#"))]
+    with pysam.AlignmentFile(BAMFILE_IN) as source:
+        excluded = {(read.query_name, read.flag) for read in source if not read.is_unmapped and
+                    any(read.reference_name == chrom and read.reference_start < end and read.reference_end > start
+                        for chrom, start, end in intervals)}
+    with pysam.AlignmentFile(BAMFILE_OUT4) as unmasked, pysam.AlignmentFile(output_bam_file) as masked:
+        expected = [read.to_string() for read in unmasked if (read.query_name, read.flag) not in excluded]
+        assert [read.to_string() for read in masked] == expected
 
 def test_alsieve_shift2():
     """

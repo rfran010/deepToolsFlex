@@ -85,6 +85,10 @@
         </test>
     </tests>
     <help>
+
+Bin averages use the underlying bigWig signal intervals. Summary values are
+independent of zoom levels in the input files.
+
 <![CDATA[
 
 What it does

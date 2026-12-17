@@ -11,14 +11,33 @@ computeMatrix
    :prog: computeMatrix
    :nodefault:
 
-.. note:: As of deepTools 4.0.0, ``computeMatrix`` uses a new Rust-backed core. Region files (BED/GTF) and ``--blackListFileName`` may be gzip-compressed, and blacklist filtering is done at base-pair resolution rather than by rejecting whole genomic chunks.
+Region files (BED/GTF) and the single BED blacklist may be gzip-compressed.
 
-The first input bigWig defines the chromosome names and lengths used for region selection.
-If a retained region's chromosome is absent from a later bigWig, ``computeMatrix`` warns
-once per affected file and chromosome and treats the signal from that file as missing.
-With ``--missingDataAsZero``, the missing bins from that track contribute zeros.
+A region is eligible when its chromosome is present in any input track.
+Standard aliases such as ``1`` and ``chr1`` are resolved per track. The tool warns
+for each affected track and chromosome. An absent chromosome contributes NaN
+to that track, even with ``--missingDataAsZero``, which fills gaps within
+chromosomes present in the track. Replicate summaries and variation use
+available values for each bin.
 
-BED input may contain any number of tab-separated columns as long as chromosome, start, and end are present. Column 4 is used as the region name when it is not a strand marker; otherwise a ``RegN`` placeholder is generated. Strand markers (``+`` or ``-``) are recognized in columns 4, 5, or 6 and records are normalized internally to BED6, with ``.`` placeholders for missing names or scores. When ``--metagene`` requests exon/block behavior, BED input must instead be a valid, exactly 12-column BED12 record; its numeric, strand, RGB, block-count, block-size, and block-start fields are validated.
+BED input needs chromosome, start, and end. Column 4 is the name unless it is a
+strand marker. Otherwise the tool supplies a ``RegN`` name. It recognizes strand
+markers in columns 4–6. A ``# label`` after BED records labels the preceding group.
+With ``--metagene``, BED12 block coordinates must be valid. Blocks can be out of
+order and may overlap. Overlapping or adjacent blocks are merged, as are GTF
+exons belonging to the same metagene. GTF files containing only exon records
+are also supported.
+
+In reference-point mode, ``--nanAfterEnd`` masks signal beyond the opposite
+boundary for TSS or TES and beyond both boundaries for center. Blacklist
+intervals are half-open. Only overlapping bases are masked, and regions
+can remain in the matrix.
+
+``--minThreshold`` and ``--maxThreshold`` accept zero and use inclusive limits
+on unscaled signal before transforms or antisense negation. A row with a
+missing bin bypasses threshold filtering. ``--skipZeros`` drops rows whose
+scaled raw values are all zero or missing. A row with values such as
+``[-2, 2]`` is retained. Signal-based sorting uses the scaled output values.
 
 Details
 ^^^^^^^
@@ -131,25 +150,44 @@ regions are skipped with a warning when either directional mode is used.
    structure in the flanks; for example, antisense signal from a divergent
    promoter can still show exon-boundary features.
 
-``--absoluteValues auto`` (the default) converts an all-negative input track
-to magnitudes, preserves an all-positive track, and preserves a mixed-sign
-track with a warning. ``always`` forces magnitudes and ``never`` preserves
-input signs; ``--absolutelyNot`` is a shorthand for ``never``. Plus tracks
-containing negative values and mixed-sign minus tracks also produce diagnostic
-warnings. Antisense output is negated by default; ``--noNegation`` disables
-that final step.
+With a transform, ``--absoluteValues auto`` (the default) takes absolute
+values before binning. With both ``--signalPlus`` and ``--signalMinus``
+and no strand-relative output selected, ``computeMatrix`` summarizes each
+strand's replicates separately and sums the two strand summaries per bin.
+Use ``--strand-summary mean`` to average them. It then transforms the
+resulting sample values. Directional samples also transform after replicate
+summarization, with antisense sign applied last.
+With ``--transform none``, standard strand output uses magnitudes and
+negates antisense. Unstranded mode preserves mixed-sign input and converts
+all-negative tracks to magnitudes. ``--absolutely-not`` (also
+``--absoluteValues never``) preserves signed input before transformation and
+warns about negative values. Mixed-sign tracks also warn because their
+signal may already be transformed.
 
-``--transform`` can apply ``log2``, ``log10``, ``zscore``, or 0--100
-``minmax`` scaling before replicate and strand aggregation. Use
-``--transform-pseudocount`` for logarithmic transforms and
-``--transform-scope local|global`` to choose per-sample or pooled statistics.
-Sense output is zero-anchored and non-negative; antisense output is
-zero-anchored and non-positive unless ``--noNegation`` is used. The transform
-settings and sample kinds are stored in the matrix header so plotting tools can
-avoid ambiguous suffix-based interpretation and warn before a second transform.
+``minmax`` maps the observed minimum and maximum of the selected scope
+to 0 and 100. ``min`` subtracts the observed minimum, then expresses the
+difference as a percentage of that minimum. ``max`` expresses the value as
+a percentage of the observed maximum. Use ``--transform-scope local`` for
+statistics across retained regions and bins within each output sample, or
+``global`` to pool those values across output samples. NaN entries are already
+missing and do not contribute to these statistics. If ``min`` has an observed
+zero minimum and other finite values in that scope, division by zero makes
+the transformed values in that scope missing. An all-zero scope stays zero.
+Both cases emit a warning.
+
+For stranded z-scores, each displayed sense or antisense sample is
+translated by its own observed minimum, then antisense is negated.
+For example, sense values spanning −3 to 3 display as 0 to 6 and
+antisense values spanning −1 to 1 display as −2 to 0.
+Min–max applies antisense negation after scaling. Stranded log transforms
+anchor to transformed raw zero and require a positive pseudocount.
+``--no-negation`` disables strand translation and sign reversal, so the
+matrix retains the ordinary transformed values. The transform settings and
+sample kinds are stored in the matrix header.
 
 ``--replicateVariation sd`` or ``--replicateVariation sem`` writes a matching
-matrix containing the per-bin sample standard deviation or standard error.
+matrix containing the per-bin sample standard deviation or standard error
+of the binned replicate values before the signal transform.
 Every directional output track group must contain at least two replicates. For
 combined plus/minus samples, strand replicates are treated as independent
 observations for variation, and at least two total observations are required.

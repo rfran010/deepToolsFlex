@@ -132,6 +132,10 @@
         
     </tests>
     <help>
+
+With Skip zero over zero enabled, the output retains adjacent reported intervals
+and keeps every omitted bin as a gap.
+
 <![CDATA[
 
 What it does
