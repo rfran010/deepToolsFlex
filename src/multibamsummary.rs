@@ -312,7 +312,7 @@ pub fn r_mbams(
                         .collect();
                     let counts = lines
                         .par_iter()
-                        .map(|x| (x.3 * 100.0).round() / 100.0)
+                        .map(|x| ((f64::from(x.3) * 1e6).round() / 1e6) as f32)
                         .collect::<Vec<_>>();
                     let regions: (String, String, String) =
                         (lines[0].0.clone(), lines[0].1.clone(), lines[0].2.clone());

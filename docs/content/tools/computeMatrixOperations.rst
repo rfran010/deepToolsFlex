@@ -17,6 +17,8 @@ Details
 The ``sort`` subcommand can reuse the original region files, including BED
 records without names that received ``RegN`` placeholders. It can match
 those records by coordinates and recognizes inline BED group labels.
+If group labels repeat, give the corresponding region files or inline
+groups in their matrix order. The sorted matrix keeps the displayed labels.
 When one region file is supplied for a matrix with one group, it uses
 that matrix's stored group label.
 
