@@ -26,7 +26,7 @@ def pseudocount(value):
     return parsed
 
 
-def add_arguments(parser, *, plot=False, magnitude_options=True):
+def add_arguments(parser, *, plot=False, grouped=False, magnitude_options=True):
     """Add the common transform CLI options to an argument parser."""
     group = parser.add_argument_group("Signal transformation options")
     group.add_argument(
@@ -40,8 +40,12 @@ def add_arguments(parser, *, plot=False, magnitude_options=True):
         help="Pseudocount for log transforms: none, auto (half the smallest positive value), or FLOAT.",
     )
     group.add_argument(
-        "--transform-scope", choices=(*SCOPES, "scaleGroups") if plot else SCOPES, default="local",
-        help="Calculate statistics per sample or pool globally. Plotters also accept scaleGroups.",
+        "--transform-scope",
+        choices=(*SCOPES, "scaleGroups", "auto") if plot or grouped else SCOPES,
+        default="auto" if plot or grouped else "global",
+        help=("Pool statistics globally by default. Auto uses explicit --scaleGroups when supplied. "
+              "Set local for per-sample statistics or global to override grouping."
+              if plot or grouped else "Pool transform statistics globally or calculate them locally."),
     )
     if magnitude_options:
         group.add_argument(
@@ -54,6 +58,12 @@ def add_arguments(parser, *, plot=False, magnitude_options=True):
             help="Keep the ordinary transformed values for sense and antisense without shifting or negating.",
         )
     return parser
+
+
+def resolve_scope(scope, groups):
+    if scope == "auto":
+        return "scaleGroups" if groups else "global"
+    return scope
 
 
 def warn_signed_signal(values, label, absolutely_not):
@@ -112,7 +122,7 @@ def _transform(values, method, pseudocount_setting, stats_values, stats_weights=
     return result
 
 
-def transform_samples(samples, method="none", pseudocount_setting="auto", scope="local",
+def transform_samples(samples, method="none", pseudocount_setting="auto", scope="auto",
                       labels=None, polarities=None, *, weights=None, absolutely_not=False,
                       no_negation=False, scale_groups=None):
     """Transform a sequence of sample arrays, preserving each array's shape."""
@@ -127,8 +137,10 @@ def transform_samples(samples, method="none", pseudocount_setting="auto", scope=
     if not absolutely_not:
         arrays = [np.abs(array) for array in arrays]
 
+    scope = resolve_scope(scope, scale_groups)
     keys = ([0] * len(arrays) if scope == "global" else
-            list(scale_groups) if scale_groups is not None else list(range(len(arrays))))
+            list(scale_groups) if scope == "scaleGroups" and scale_groups is not None
+            else list(range(len(arrays))))
     weight_arrays = [np.asarray(weight, dtype=float) for weight in weights] if weights is not None else [None] * len(arrays)
     members = defaultdict(list)
     for index, key in enumerate(keys):

@@ -167,9 +167,14 @@ signal may already be transformed.
 ``minmax`` maps the observed minimum and maximum of the selected scope
 to 0 and 100. ``min`` subtracts the observed minimum, then expresses the
 difference as a percentage of that minimum. ``max`` expresses the value as
-a percentage of the observed maximum. Use ``--transform-scope local`` for
-statistics across retained regions and bins within each output sample, or
-``global`` to pool those values across output samples. NaN entries are already
+a percentage of the observed maximum. By default, transform statistics pool
+retained bins across all output samples. If ``--scaleGroups`` is supplied,
+each named sample group shares its own statistics. Source-sample group
+names can be shared by replicate and strand outputs, or you can specify
+one name per output sample. Use ``--transform-scope local`` for per-output
+statistics, or explicitly set ``global`` to pool all outputs even with
+``--scaleGroups``. Group assignments here control the transform calculated
+by ``computeMatrix``. Set display groups separately when plotting. NaN entries are already
 missing and do not contribute to these statistics. If ``min`` has an observed
 zero minimum and other finite values in that scope, division by zero makes
 the transformed values in that scope missing. An all-zero scope stays zero.

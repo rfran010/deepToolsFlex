@@ -35,9 +35,14 @@ may already be transformed. Preserving signed input also warns on any
 negative value. ``minmax`` maps the selected data minimum and maximum to 0
 and 100. ``min`` expresses distance from the observed minimum as a
 percentage of that minimum. ``max`` expresses each value as a percentage
-of the observed maximum. Use ``--transform-scope local`` for per-sample statistics, ``global``
-for pooled statistics, or ``scaleGroups`` to use the groups from
-``--scaleGroups``. Log transforms use ``--transform-pseudocount``.
+of the observed maximum. Transform statistics pool globally by default.
+Explicit ``--scaleGroups`` settings also group transform statistics unless
+``--transform-scope local`` or ``global`` is selected. Local scope uses
+one pool per sample. With ``--perGroup``, scale groups refer to region panels.
+``--scaleLocal`` and explicit axis limits control display ranges. Log
+transforms use ``--transform-pseudocount``. The automatic pseudocount,
+z-score mean and variance, and percent transform extrema all use the
+selected pool. An explicit log pseudocount is shared across pools.
 
 When ``--samplesLabel`` supplies one label per biological parent in a stranded matrix,
 ``plotHeatmap`` expands the labels using ``sample_parent_indices`` and ``sample_kinds``

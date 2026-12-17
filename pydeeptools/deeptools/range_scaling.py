@@ -128,6 +128,11 @@ def panel_groups(matrix, parameters, per_group, raw_groups, strand_mode,
                  local_mode, component):
     """Resolve user groups to one group key per displayed panel."""
     count = matrix.get_num_groups() if per_group else matrix.get_num_samples()
+    return panel_group_keys(count, parameters, per_group, raw_groups, strand_mode, local_mode, component)
+
+
+def panel_group_keys(count, parameters, per_group, raw_groups, strand_mode,
+                     local_mode=None, component="transform"):
     groups = _list(raw_groups) or ["global"]
     lowered = [str(x).lower() for x in groups]
     if len(groups) == 1 and lowered[0] == "global":
@@ -330,8 +335,8 @@ def natural_limits(values, margin=0.05):
 
 
 def add_arguments(group):
-    group.add_argument('--scaleGroups', '--scale-groups', nargs='+', default=['global'],
-                       help='Automatic range groups: global, local, or one named group per sample/panel.')
+    group.add_argument('--scaleGroups', '--scale-groups', nargs='+', default=None,
+                       help='Automatic range groups: global (default), local, or one named group per sample/panel.')
     group.add_argument('--scaleStrands', '--scale-strands', choices=['together', 'separate'],
                        default='together', help='Pool sense and antisense automatic ranges together or separately; '
                        'separate is ignored with --perGroup.')

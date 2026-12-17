@@ -659,14 +659,15 @@ def main(args=None):
         sys.stderr.write(
             "WARNING: Applying a plot transformation to a matrix already transformed by "
             "computeMatrix. This is a second transformation.\n")
+    transform_scope = signal_transform.resolve_scope(args.transform_scope, args.scaleGroups)
     transform_groups = None
-    if args.transform != 'none' and args.transform_scope == 'scaleGroups':
+    if args.transform != 'none' and transform_scope == 'scaleGroups':
         transform_groups = range_scaling.panel_groups(
             hm.matrix, hm.parameters, args.perGroup, args.scaleGroups,
             args.scaleStrands, None, 'transform')
     signal_transform.transform_matrix(
         hm.matrix.matrix, hm.matrix.sample_boundaries, hm.matrix.sample_labels,
-        args.transform, args.transform_pseudocount, args.transform_scope,
+        args.transform, args.transform_pseudocount, transform_scope,
         hm.parameters.get('sample_kinds'), absolutely_not=args.absolutely_not,
         no_negation=args.no_negation, scale_groups=transform_groups,
         region_boundaries=hm.matrix.group_boundaries if transform_groups is not None and args.perGroup else None)

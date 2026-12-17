@@ -93,9 +93,9 @@ Transformations and variation
 
 Transformations take absolute signal by default. In ``computeMatrix``,
 absolute values are taken before binning, and the transform is applied after
-replicate and strand summarization. Its scope covers retained bins within
-each output sample (local) or across all output samples (global). NaNs are
-excluded from those statistics. ``--absolutely-not`` preserves input signs. Mixed-sign inputs and
+replicate and strand summarization. By default, its statistics use all
+retained bins across output samples (global). With ``--scaleGroups``, each
+sample group has its own pool. NaNs are excluded from those statistics. ``--absolutely-not`` preserves input signs. Mixed-sign inputs and
 negative inputs used with ``--absolutely-not`` emit warnings.
 The three percent transforms use the observed minimum ``lo`` and maximum
 ``hi`` for the selected scope.
@@ -105,8 +105,10 @@ The three percent transforms use the observed minimum ``lo`` and maximum
   missing when the scope also contains nonzero data. An all-zero scope stays zero.
 * ``max`` uses ``100 * x / hi``.
 
-Plotters can calculate transform statistics by
-``--scaleGroups`` with ``--transform-scope scaleGroups``.
+``computeMatrix`` and the plotters use explicitly supplied ``--scaleGroups``
+for transform statistics by default. Explicit ``--transform-scope local``
+or ``global`` overrides that choice. Scope controls automatic log
+pseudocounts, z-score statistics, and the extrema used in percent scaling.
 
 Stranded z-scores translate the observed minimum of each displayed
 sample to zero and mirror antisense below zero. ``--no-negation`` leaves

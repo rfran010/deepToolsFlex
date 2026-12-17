@@ -348,9 +348,9 @@ def test_compute_matrix_stranded_zscore_and_signed_opt_out(tmp_path, capfd):
             "--sense", "--antisense", "-b", "0", "-a", "20", "-bs", "10", "-o", str(output)]
     computeMatrix2.main(args)
     np.testing.assert_array_equal(matrix_file(output)[2], [[2, 4, -13, -15]])
-    computeMatrix2.main([*args, "--transform", "zscore"])
+    computeMatrix2.main([*args, "--transform", "zscore", "--transform-scope", "local"])
     np.testing.assert_array_equal(matrix_file(output)[2], [[0, 2, 0, -2]])
-    computeMatrix2.main([*args, "--transform", "zscore", "--no-negation"])
+    computeMatrix2.main([*args, "--transform", "zscore", "--transform-scope", "local", "--no-negation"])
     np.testing.assert_array_equal(matrix_file(output)[2], [[-1, 1, -1, 1]])
     computeMatrix2.main([*args, "--transform", "zscore", "--transform-scope", "global", "--no-negation"])
     np.testing.assert_allclose(matrix_file(output)[2],
@@ -437,3 +437,35 @@ def test_compute_matrix_min_ignores_missing_bins(tmp_path, capfd):
                          "-bs", "10", "-o", str(output), "--transform", "min"])
     np.testing.assert_array_equal(matrix_file(output)[2], [[0.0, np.nan, 100.0]])
     assert "observed a zero minimum" not in capfd.readouterr().err
+
+def test_automatic_transform_scope_in_matrix_and_plot(tmp_path):
+    signals = [
+        bigwig(tmp_path / f"sample{index}.bw", "chr1", [(0, 10, 0.0), (10, 20, value)])
+        for index, value in enumerate((2.0, 8.0, 16.0))
+    ]
+    bed = tmp_path / "scope.bed"
+    bed.write_text("chr1\t0\t20\tgene\n")
+    matrix = tmp_path / "scope.gz"
+    args = ["reference-point", "-R", str(bed), "-S", *signals, "-b", "0", "-a", "20",
+            "-bs", "10", "-p", "1", "-o", str(matrix)]
+    transform = ["--transform", "log2"]
+    groups = ["--scaleGroups", "a", "a", "b"]
+    for options, scope, expected in [
+        ([], "global", [0, 0, 0]),
+        (groups, "scaleGroups", [0, 0, 3]),
+        ([*groups, "--transform-scope", "local"], "local", [0, 2, 3]),
+        ([*groups, "--transform-scope", "global"], "global", [0, 0, 0]),
+    ]:
+        computeMatrix2.main([*args, *transform, *options])
+        header, _, values = matrix_file(matrix)
+        assert header["transform_scope"] == scope
+        np.testing.assert_array_equal(values[0, ::2], expected)
+
+    from deeptools import plotHeatmap
+
+    computeMatrix2.main(args)
+    plotted = tmp_path / "plotted.gz"
+    for options, expected in [([], [0, 0, 0]), (groups, [0, 0, 3])]:
+        plotHeatmap.main(["-m", str(matrix), "-out", str(tmp_path / "scope.png"),
+                          "--outFileNameMatrix", str(plotted), *transform, *options])
+        np.testing.assert_array_equal(matrix_file(plotted)[2][0, ::2], expected)

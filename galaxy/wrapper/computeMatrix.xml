@@ -41,6 +41,9 @@
 
             @THREADS@
             @TRANSFORM_OPTIONS@
+            #if $scaleGroups:
+                --scaleGroups $scaleGroups
+            #end if
 
             #if $output.showOutputSettings == "yes"
                 #if $output.saveMatrix:
@@ -108,7 +111,20 @@
 
         <expand macro="multiple_input_bigwigs" MIN="1" LABEL="Score file" TITLE="Score files"/>
         <expand macro="custom_sample_labels"/>
-        <expand macro="transform_options"/>
+        <expand macro="transform_options">
+            <option value="scaleGroups">pool by the supplied sample groups</option>
+        </expand>
+        <param argument="--scaleGroups" type="text" value="" optional="true"
+            label="Transform scale groups" help="Use global, local, or one space-separated group name per sample.">
+            <sanitizer>
+                <valid initial="string.ascii_letters,string.digits">
+                    <add value=" "/>
+                    <add value="_"/>
+                    <add value="-"/>
+                    <add value="."/>
+                </valid>
+            </sanitizer>
+        </param>
 
         <conditional name="mode" >
             <param name="mode_select" type="select"

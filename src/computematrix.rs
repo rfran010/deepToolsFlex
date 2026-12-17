@@ -63,7 +63,7 @@ struct TransformParameters {
     txnid, exonid, txniddesignator, scale, nanafterend, skipzeros, minthresh, maxthresh,
     blacklist, averagetypebins, sortregions, sortusing, sortusingsamples, referencepoint,
     nproc, verbose, ofile, outfilenamematrix, outfilenamevariation, outfilesortedregions,
-    startlabel, endlabel, regionslabel=None
+    startlabel, endlabel, regionslabel=None, transformgroups=None
 ))]
 pub fn r_computematrix(
     py: Python,
@@ -115,6 +115,7 @@ pub fn r_computematrix(
     startlabel: Option<String>, // label for start of region (default "TSS")
     endlabel: Option<String>, // label for end of region (default "TES")
     regionslabel: Option<Vec<String>>,
+    transformgroups: Option<Vec<String>>,
 ) -> PyResult<()> {
     // Extract the bed and bigwig files from pyList to Vec.
     let region_files: Vec<String> = regionlis
@@ -146,7 +147,11 @@ pub fn r_computematrix(
     assert!(["none", "sd", "sem"].contains(&replicatevariation));
     assert!(["auto", "always", "never"].contains(&absolutevalues));
     assert!(["none", "log2", "log10", "zscore", "minmax", "min", "max"].contains(&transform));
-    assert!(["local", "global"].contains(&transformscope));
+    if !["local", "global", "scaleGroups"].contains(&transformscope) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "Unknown transform scope.",
+        ));
+    }
     assert!(
         plus_groups.is_empty()
             || minus_groups.is_empty()
@@ -370,6 +375,12 @@ pub fn r_computematrix(
         }
     }
     let output_sample_count = signal_samples.len();
+    let transform_groups = transformgroups.as_deref().unwrap_or_default();
+    if transformscope == "scaleGroups" && transform_groups.len() != output_sample_count {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "Grouped transformation requires one resolved scale group per output sample.",
+        ));
+    }
     assert!(
         sort_using_samples.len() <= output_sample_count,
         "Number of samples to sort on is larger than number of output samples."
@@ -632,6 +643,7 @@ pub fn r_computematrix(
             transform,
             transformpseudocount,
             transformscope,
+            transform_groups,
             nonegation,
         );
         if parameters.iter().any(|parameters| {
@@ -951,51 +963,62 @@ fn build_transform_parameters(
     method: &str,
     pseudocount: &str,
     scope: &str,
+    scale_groups: &[String],
     no_negation: bool,
 ) -> Vec<TransformParameters> {
-    let global_values = (scope == "global").then(|| {
-        keep_indices
+    let groups: Vec<(String, Vec<usize>)> = match scope {
+        "global" => vec![("global scope".to_owned(), (0..samples.len()).collect())],
+        "local" => samples
             .iter()
-            .flat_map(|&row| matrix[row].iter().copied())
-            .collect::<Vec<_>>()
-    });
-    samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            let local_values;
-            let values = if let Some(ref global) = global_values {
-                global.as_slice()
-            } else {
-                let columns = index * width..(index + 1) * width;
-                local_values = keep_indices
-                    .iter()
-                    .flat_map(|&row| matrix[row][columns.clone()].iter().copied())
-                    .collect::<Vec<_>>();
-                local_values.as_slice()
-            };
-            let parameters = transform_parameters(
-                method,
-                pseudocount,
-                values,
-                !no_negation
-                    && matches!(method, "log2" | "log10")
-                    && matches!(sample.kind, SignalKind::Sense | SignalKind::Antisense),
-            );
-            if method == "min" && (scope != "global" || index == 0) {
-                let scope_label = if scope == "global" {
-                    "global scope".to_string()
-                } else {
-                    format!("sample '{}'", sample.label)
-                };
-                warn_zero_minimum(
-                    parameters.minimum.into(),
-                    parameters.maximum.into(),
-                    &scope_label,
-                );
+            .enumerate()
+            .map(|(index, sample)| (format!("sample '{}'", sample.label), vec![index]))
+            .collect(),
+        "scaleGroups" => {
+            let mut group_indices = HashMap::new();
+            let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+            for (index, label) in scale_groups.iter().enumerate() {
+                let group = *group_indices.entry(label).or_insert_with(|| {
+                    groups.push((format!("scale group '{label}'"), Vec::new()));
+                    groups.len() - 1
+                });
+                groups[group].1.push(index);
             }
-            parameters
-        })
+            groups
+        }
+        _ => unreachable!("Transform scope was validated"),
+    };
+
+    let mut parameters_by_sample = vec![None; samples.len()];
+    for (label, indices) in groups {
+        let values: Vec<_> = keep_indices
+            .iter()
+            .flat_map(|&row| {
+                indices.iter().flat_map(move |&index| {
+                    matrix[row][index * width..(index + 1) * width]
+                        .iter()
+                        .copied()
+                })
+            })
+            .collect();
+        let parameters = transform_parameters(method, pseudocount, &values, false);
+        if method == "min" {
+            warn_zero_minimum(parameters.minimum.into(), parameters.maximum.into(), &label);
+        }
+        for index in indices {
+            parameters_by_sample[index] = Some(TransformParameters {
+                anchor_zero: !no_negation
+                    && matches!(method, "log2" | "log10")
+                    && matches!(
+                        samples[index].kind,
+                        SignalKind::Sense | SignalKind::Antisense
+                    ),
+                ..parameters
+            });
+        }
+    }
+    parameters_by_sample
+        .into_iter()
+        .map(|params| params.expect("Each sample has a transform group"))
         .collect()
 }
 
