@@ -81,7 +81,7 @@
                 <option value="1x">Normalize coverage to 1x</option>
                 <option value="rpkm">Normalize to reads per kilobase per million (RPKM)</option>
                 <option value="cpm">Normalize to counts per million (CPM), same as CPM in RNA-seq</option>
-                <option value="bpm">Normalize to bins per million (BPM), same as TPM in RNA-seq</option>
+                <option value="bpm">Normalize by the total binned counts in millions (BPM)</option>
                 <option value="no">Do not normalize or scale</option>
             </param>
             <when value="rpkm"/>
@@ -139,7 +139,7 @@
                 <option value="forward">forward</option>
                 <option value="reverse">reverse</option>
             </param>
-            <expand macro="blacklist"/>
+            <expand macro="rust_blacklist"/>
         </expand>
     </inputs>
     <outputs>
@@ -260,6 +260,12 @@
         </test>
     </tests>
     <help>
+
+Regional coverage uses genome-aligned bins and includes reads that overlap the boundary.
+Normalization uses genome-wide counts. BPM uses the sum of eligible counts
+across bins before smoothing. The manual scale factor multiplies the normalization factor.
+One optional BED blacklist excludes overlapping reads and masks overlapping bins.
+
 <![CDATA[
 
 What it does

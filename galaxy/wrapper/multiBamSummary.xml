@@ -36,7 +36,7 @@
         <expand macro="advancedOpt_scaffold">
             <expand macro="read_processing_options" />
             <expand macro="gtf_options" />
-            <expand macro="blacklist" />
+            <expand macro="rust_blacklist" />
         </expand>
 
         <param argument="--scalingFactors" type="boolean" label="Save scaling factors" help="Scaling factors calculated as in DESeq2 and made directly compatible with bamCoverage."/>
@@ -70,6 +70,11 @@
 
     </tests>
     <help>
+
+In BED-file mode, a read counts once per region when an aligned block overlaps the
+selected bases. A read spanning the region only through an intron or deletion adds
+no count. One optional BED blacklist can exclude overlapping reads.
+
 <![CDATA[
 
 What it does

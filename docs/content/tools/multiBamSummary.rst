@@ -11,9 +11,19 @@ multiBamSummary
    :prog: multiBamSummary
    :nodefault:
 
-.. note:: As of deepTools 4.0.0, ``multiBamSummary`` uses a new Rust-backed core. Region files (BED/GTF) and ``--blackListFileName`` may be gzip-compressed, and blacklist filtering is done at base-pair resolution rather than by rejecting whole genomic chunks.
+BED and GTF region files may be gzip-compressed.
 
-BED-file mode accepts arbitrary additional columns after the required chromosome, start, and end fields. Names are read from column 4 when present, strand markers are recognized in columns 4--6, and missing BED6 fields receive ``RegN``/``.`` placeholders. ``--metagene`` is stricter and requires validated 12-column BED12 input when BED exon blocks are used.
+BED-file mode accepts extra columns after chromosome, start, and end.
+It counts an alignment once per region if an aligned reference block
+overlaps the region's selected bases. An intron or deletion alone does not
+count. With ``--metagene``, overlapping or adjacent BED12 blocks or GTF
+exons are merged before counting. One optionally gzip-compressed BED blacklist
+can exclude alignments by reference-span overlap. Genome bins overlapping
+the blacklist and fully masked BED regions retain their rows as NaN.
+
+The NPZ archive stores a float32 matrix and labels as padded UTF-8 byte
+rows. See :doc:`../deeptoolsflex_features` for compatibility with older
+archives and external readers.
 
 
 Example

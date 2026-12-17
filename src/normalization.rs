@@ -19,6 +19,15 @@ pub enum NormalizationError {
     /// RPGC without an effective genome size.
     #[error("RPGC normalization requires a non-zero effective genome size")]
     MissingEffectiveGenomeSize,
+    /// No reads remained after filtering.
+    #[error("normalization requires at least one mapped read after filtering")]
+    NoMappedReads,
+    /// RPGC without a usable read or fragment length.
+    #[error("RPGC normalization requires a non-zero read or fragment length")]
+    MissingReadLength,
+    /// No binned coverage remains for BPM.
+    #[error("BPM normalization requires at least one count in an eligible bin")]
+    NoBinnedCounts,
 }
 
 /// Normalization method (`--normalizeUsing`).
@@ -80,39 +89,46 @@ impl FromStr for ScaleFactorsMethod {
     }
 }
 
-/// Scale factor for one sample; `preset` (`--scaleFactor`) overrides `method`. Zero mapped reads gives `inf`.
+/// Scale factor for one sample, including the supplied multiplier.
 pub fn scale_factor(
     method: Normalization,
     mapped: u32,
+    binned_total: u64,
     binsize: u32,
     effective_genome_size: u64,
     readlen: f32,
     preset: Option<f32>,
 ) -> Result<f32, NormalizationError> {
-    if let Some(sf) = preset {
-        return Ok(sf);
+    if !matches!(method, Normalization::None | Normalization::Bpm) && mapped == 0 {
+        return Err(NormalizationError::NoMappedReads);
     }
     let mmr = mapped as f32 / 1e6;
     let bs_kb = binsize as f32 / 1000.0;
-    Ok(match method {
+    let factor = match method {
         // reads per tile / total reads (millions) / tile length (kb)
         Normalization::Rpkm => 1.0 / (mmr * bs_kb),
         // reads per tile / total reads (millions)
         Normalization::Cpm => 1.0 / mmr,
-        // bins per million mapped reads
+        // Scale the sum of the unmasked bin counts to one million.
         Normalization::Bpm => {
-            let tmp = (mapped as f32 / bs_kb) / 1e6;
-            1.0 / (tmp * bs_kb)
+            if binned_total == 0 {
+                return Err(NormalizationError::NoBinnedCounts);
+            }
+            (1e6 / binned_total as f64) as f32
         }
         // 1x coverage: mapped reads * read length / effective genome size
         Normalization::Rpgc => {
             if effective_genome_size == 0 {
                 return Err(NormalizationError::MissingEffectiveGenomeSize);
             }
+            if !readlen.is_finite() || readlen <= 0.0 {
+                return Err(NormalizationError::MissingReadLength);
+            }
             1.0 / ((mapped as f32 * readlen) / effective_genome_size as f32)
         }
         Normalization::None => 1.0,
-    })
+    };
+    Ok(factor * preset.unwrap_or(1.0))
 }
 
 /// Read statistics of one sample.
@@ -120,11 +136,13 @@ pub fn scale_factor(
 pub struct SampleStats {
     /// Mapped reads.
     pub mapped: u32,
+    /// Sum of eligible raw bin counts.
+    pub binned_total: u64,
     /// Median read length.
     pub readlen: f32,
 }
 
-/// Scale factors for a pair of samples. An empty sample gives `NaN` with `ReadCount`.
+/// Scale factors for a pair of samples.
 pub fn scale_factor_bamcompare(
     method: ScaleFactorsMethod,
     samples: [SampleStats; 2],
@@ -135,6 +153,9 @@ pub fn scale_factor_bamcompare(
     match method {
         ScaleFactorsMethod::ReadCount => {
             let min = cmp::min(samples[0].mapped, samples[1].mapped);
+            if min == 0 {
+                return Err(NormalizationError::NoMappedReads);
+            }
             Ok((
                 min as f32 / samples[0].mapped as f32,
                 min as f32 / samples[1].mapped as f32,
@@ -142,7 +163,15 @@ pub fn scale_factor_bamcompare(
         }
         ScaleFactorsMethod::None => {
             let sf = |s: SampleStats| {
-                scale_factor(norm, s.mapped, binsize, effective_genome_size, s.readlen, None)
+                scale_factor(
+                    norm,
+                    s.mapped,
+                    s.binned_total,
+                    binsize,
+                    effective_genome_size,
+                    s.readlen,
+                    None,
+                )
             };
             Ok((sf(samples[0])?, sf(samples[1])?))
         }

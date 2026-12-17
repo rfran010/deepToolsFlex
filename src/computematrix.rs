@@ -1,7 +1,11 @@
-use crate::calc::{max_float, mean_float, median_float, min_float, sum_float};
+use crate::calc::{
+    max_float, mean_float, median_float, min_float, scale_signal_percent, sum_float,
+    warn_zero_minimum,
+};
 use crate::covcalc::{Bin, Gtfparse, Region, Scalingregions};
 use crate::filehandler::{
-    FileHandlerError, bwintervals, chrombounds_from_bw, is_bed_or_gtf, read_bedfile, read_gtffile,
+    FileHandlerError, bwintervals, chrombounds_from_bw, chromosome_aliases, is_bed_or_gtf,
+    read_bedfile, read_grouped_bedfile, read_gtffile,
 };
 use crate::filtering::BlacklistIndex;
 use crate::matrix::header::header_matrix;
@@ -94,8 +98,8 @@ pub fn r_computematrix(
     scale: f32,            // scaling factor for writing out values. default is 1.0 (no scaling)
     nanafterend: bool,     // end regions will treated as nans. Default is false.
     skipzeros: bool,       // skip regions with all zeros. Default is false.
-    minthresh: f32,        // minimum threshold to keep a region. If not set it will equal 0.0
-    maxthresh: f32,        // maximum threshold to keep a region. if not set it will equal 0.0
+    minthresh: Option<f32>, // minimum threshold to keep a region
+    maxthresh: Option<f32>, // maximum threshold to keep a region
     blacklist: &str,       // path to blacklist BED file, or "None"
     averagetypebins: &str, // operation to summarize values over bins. Default is mean.
     sortregions: &str, // either ascend, descend or keep. Default is keep (and ignores sortusing).
@@ -141,7 +145,7 @@ pub fn r_computematrix(
     assert!(["mean", "sum"].contains(&strandsummary));
     assert!(["none", "sd", "sem"].contains(&replicatevariation));
     assert!(["auto", "always", "never"].contains(&absolutevalues));
-    assert!(["none", "log2", "log10", "zscore", "minmax"].contains(&transform));
+    assert!(["none", "log2", "log10", "zscore", "minmax", "min", "max"].contains(&transform));
     assert!(["local", "global"].contains(&transformscope));
     assert!(
         plus_groups.is_empty()
@@ -174,14 +178,23 @@ pub fn r_computematrix(
         );
     }
 
-    let first_file = signal_groups
+    let signal_paths = signal_groups
         .iter()
-        .chain(plus_groups.iter())
-        .chain(minus_groups.iter())
-        .flat_map(|group| group.iter())
-        .next()
-        .expect("No signal files were provided to computeMatrix");
-    let chromsizes = chrombounds_from_bw(first_file);
+        .chain(&plus_groups)
+        .chain(&minus_groups)
+        .flatten()
+        .unique();
+    let mut chromsizes = HashMap::<String, u32>::new();
+    for path in signal_paths {
+        for (chrom, length) in chrombounds_from_bw(path) {
+            for name in chromosome_aliases(&chrom) {
+                chromsizes
+                    .entry(name)
+                    .and_modify(|old| *old = (*old).max(length))
+                    .or_insert(length);
+            }
+        }
+    }
     // compute number of columns
     let bpsum = &upstream + &downstream + &unscaled5prime + &unscaled3prime + &regionbodylength;
 
@@ -366,7 +379,7 @@ pub fn r_computematrix(
         .map(|sample| sample.label.clone())
         .collect();
     // Define the scaling regions in a struct
-    let scale_regions = Scalingregions {
+    let mut scale_regions = Scalingregions {
         upstream: upstream,
         downstream: downstream,
         unscaled5prime: unscaled5prime,
@@ -462,31 +475,43 @@ pub fn r_computematrix(
     regions.reserve(total_regions_estimate);
 
     // Collect region data in parallel and then merge
-    let region_data: Vec<(Vec<Region>, (String, u32))> = region_files.par_iter()
-        .map(|r| {
-            let ftype = is_bed_or_gtf(r)?;
-
-            match ftype.as_str() {
-                "gtf" => Ok(read_gtffile(r, &gtfparse, chromsizes.keys().collect())),
-                "bed" => read_bedfile(r, metagene, &chromsizes),
-                _ => panic!("Only .bed and .gtf files are allowed (as determined by the number of columns). File = {}", ftype),
+    let region_data: Vec<_> = region_files
+        .par_iter()
+        .map(|path| match is_bed_or_gtf(path)?.as_str() {
+            "gtf" => {
+                let (regions, (_, entries)) = read_gtffile(path, &gtfparse, &chromsizes)?;
+                Ok((regions, vec![(String::new(), entries as usize)]))
             }
+            "bed" => read_grouped_bedfile(path, metagene, &chromsizes, true),
+            _ => Err(FileHandlerError::InvalidBed { line: path.clone() }),
         })
         .collect::<Result<Vec<_>, FileHandlerError>>()?;
 
-    // Merge regions and region sizes
-    // Track which group (region file) each region belongs to, by index.
-    let mut group_of_region: Vec<usize> = Vec::new();
-    for (group_idx, (reg, _regsize)) in region_data.into_iter().enumerate() {
-        let n = reg.len();
-        regions.extend(reg);
-        if n > 0 {
-            group_of_region.extend(std::iter::repeat(group_idx).take(n));
+    let file_labels = std::mem::take(&mut scale_regions.regionlabels);
+    let mut group_of_region = Vec::new();
+    for ((file_regions, boundaries), file_label) in region_data.into_iter().zip(file_labels) {
+        let mut previous_end = 0;
+        for (label, end) in boundaries {
+            let group = scale_regions.regionlabels.len();
+            scale_regions.regionlabels.push(if label.is_empty() {
+                file_label.clone()
+            } else {
+                label
+            });
+            group_of_region.extend(std::iter::repeat_n(group, end - previous_end));
+            previous_end = end;
         }
+        regions.extend(file_regions);
+    }
+
+    if regions.is_empty() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "No regions match any signal chromosome. Check region coordinates and reference genome.",
+        ));
     }
 
     if sense || antisense {
-        let mut skipped = vec![0usize; region_files.len()];
+        let mut skipped = vec![0usize; scale_regions.regionlabels.len()];
         let mut kept_regions = Vec::with_capacity(regions.len());
         let mut kept_groups = Vec::with_capacity(group_of_region.len());
         for (region, group_idx) in regions.into_iter().zip(group_of_region.into_iter()) {
@@ -503,7 +528,7 @@ pub fn r_computematrix(
             if count > 0 {
                 eprintln!(
                     "WARNING: Skipped {} regions without an explicit strand in {} because sense/antisense mapping requires '+' or '-'.",
-                    count, region_files[group_idx]
+                    count, scale_regions.regionlabels[group_idx]
                 );
             }
         }
@@ -531,7 +556,9 @@ pub fn r_computematrix(
         .unique()
         .cloned()
         .collect();
-    let file_matrices: HashMap<String, Vec<Vec<f32>>> = pool.install(|| {
+    let filtering_rows = skipzeros || minthresh.is_some() || maxthresh.is_some();
+    let magnitudes_before_binning = transform != "none" && absolutevalues != "never";
+    let track_bins = pool.install(|| {
         signal_files
             .par_iter()
             .map(|path| {
@@ -541,32 +568,135 @@ pub fn r_computematrix(
                     &slopregions,
                     &scale_regions,
                     blacklist_index.as_deref(),
+                    magnitudes_before_binning,
+                    filtering_rows && magnitudes_before_binning,
                 );
                 (path.clone(), values)
             })
-            .collect()
+            .collect::<Vec<_>>()
     });
-    let value_policies = build_value_policies(&signal_samples, &file_matrices, absolutevalues);
-    let transform_parameters = build_transform_parameters(
-        &signal_samples,
-        &file_matrices,
-        &value_policies,
-        transform,
-        transformpseudocount,
-        transformscope,
-    );
-    let (matrix, variation_matrix) = aggregate_signal_matrices(
-        &signal_samples,
-        &regions,
-        &file_matrices,
-        &value_policies,
-        &transform_parameters,
-        replicatesummary,
-        strandsummary,
-        replicatevariation,
-        nonegation,
-        scale_regions.cols_expected / scale_regions.bwfiles,
-    );
+    let mut file_matrices = HashMap::new();
+    let mut raw_matrices = HashMap::new();
+    let mut signs = HashMap::new();
+    for (path, bins) in track_bins {
+        if let Some(raw) = bins.raw_values {
+            raw_matrices.insert(path.clone(), raw);
+        }
+        signs.insert(path.clone(), (bins.has_positive, bins.has_negative));
+        file_matrices.insert(path, bins.values);
+    }
+    let value_policies = build_value_policies(&signal_samples, &signs, absolutevalues, nonegation);
+    let width = scale_regions.cols_expected / scale_regions.bwfiles;
+    let aggregate = |tracks, variation| {
+        pool.install(|| {
+            aggregate_signal_matrices(
+                &signal_samples,
+                &regions,
+                tracks,
+                &value_policies,
+                replicatesummary,
+                strandsummary,
+                variation,
+                width,
+            )
+        })
+    };
+    let (mut matrix, variation_matrix) = aggregate(&file_matrices, replicatevariation);
+    let keep_indices: Vec<usize> = if filtering_rows {
+        let raw_matrix;
+        let filter_matrix = if magnitudes_before_binning {
+            raw_matrix = aggregate(&raw_matrices, "none").0;
+            &raw_matrix
+        } else {
+            &matrix
+        };
+        filter_matrix
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| (!should_skip_row(row, &scale_regions)).then_some(index))
+            .collect()
+    } else {
+        (0..regions.len()).collect()
+    };
+    if keep_indices.is_empty() && filtering_rows {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "All regions were removed by --skipZeros or matrix thresholds.",
+        ));
+    }
+    if transform != "none" {
+        let parameters = build_transform_parameters(
+            &signal_samples,
+            &matrix,
+            &keep_indices,
+            width,
+            transform,
+            transformpseudocount,
+            transformscope,
+            nonegation,
+        );
+        if parameters.iter().any(|parameters| {
+            parameters.anchor_zero && parameters.maximum > 0.0 && parameters.pseudocount <= 0.0
+        }) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Stranded log transformations require a positive --transform-pseudocount (use 'auto' or FLOAT > 0).",
+            ));
+        }
+        for &index in &keep_indices {
+            for (sample_index, (bins, params)) in matrix[index]
+                .chunks_exact_mut(width)
+                .zip(&parameters)
+                .enumerate()
+            {
+                for value in bins {
+                    *value = transform_value(*value, params);
+                    if !nonegation
+                        && transform == "max"
+                        && value.is_finite()
+                        && matches!(
+                            signal_samples[sample_index].kind,
+                            SignalKind::Sense | SignalKind::Antisense
+                        )
+                    {
+                        *value = value.max(0.0);
+                    }
+                }
+            }
+        }
+    }
+    if !nonegation {
+        for &index in &keep_indices {
+            for (bins, sample) in matrix[index].chunks_exact_mut(width).zip(&signal_samples) {
+                if matches!(sample.kind, SignalKind::Antisense) {
+                    for value in bins {
+                        *value = -*value;
+                    }
+                }
+            }
+        }
+    }
+    if transform == "zscore" && !nonegation {
+        let width = scale_regions.cols_expected / scale_regions.bwfiles;
+        for (sample_index, sample) in signal_samples.iter().enumerate() {
+            let start = sample_index * width;
+            let range = start..start + width;
+            let values = keep_indices
+                .iter()
+                .flat_map(|&row| matrix[row][range.clone()].iter().copied())
+                .filter(|value| value.is_finite());
+            let edge = match sample.kind {
+                SignalKind::Sense => values.reduce(f32::min),
+                SignalKind::Antisense => values.reduce(f32::max),
+                _ => None,
+            };
+            if let Some(edge) = edge {
+                for row in &mut matrix {
+                    for value in &mut row[range.clone()] {
+                        *value -= edge;
+                    }
+                }
+            }
+        }
+    }
     // Run in the -p sized pool so the parallel matrix writer honours --numberOfProcessors.
     pool.install(|| {
         matrix_dump(
@@ -577,6 +707,7 @@ pub fn r_computematrix(
             group_of_region,
             matrix,
             variation_matrix,
+            keep_indices,
             scale_regions,
             ofile,
             outfilenamematrix,
@@ -615,22 +746,21 @@ fn slop_region(
 }
 
 fn should_skip_row(row: &[f32], scale_regions: &Scalingregions) -> bool {
-    if scale_regions.skipzero && row.iter().all(|&x| x == 0.0) {
-        return true;
-    }
-    if scale_regions.minthresh != 0.0
-        && !row.iter().any(|&x| x.is_nan())
-        && row.iter().any(|&x| x <= scale_regions.minthresh)
+    if scale_regions.skipzero
+        && row
+            .iter()
+            .filter(|value| !value.is_nan())
+            .all(|&value| value * scale_regions.scale == 0.0)
     {
         return true;
     }
-    if scale_regions.maxthresh != 0.0
-        && !row.iter().any(|&x| x.is_nan())
-        && row.iter().any(|&x| x >= scale_regions.maxthresh)
-    {
-        return true;
-    }
-    false
+    !row.iter().any(|value| value.is_nan())
+        && (scale_regions
+            .minthresh
+            .is_some_and(|min| row.iter().any(|&value| value <= min))
+            || scale_regions
+                .maxthresh
+                .is_some_and(|max| row.iter().any(|&value| value >= max)))
 }
 
 fn summarize(values: &[f32], method: &str) -> f32 {
@@ -692,48 +822,29 @@ fn row_for_file<'a>(
 
 fn build_value_policies(
     samples: &[SignalSample],
-    file_matrices: &HashMap<String, Vec<Vec<f32>>>,
+    signs: &HashMap<String, (bool, bool)>,
     mode: &str,
+    no_negation: bool,
 ) -> HashMap<String, ValuePolicy> {
-    let plus_paths: HashSet<&str> = samples
+    let stranded_paths: HashSet<&str> = samples
         .iter()
-        .flat_map(|sample| sample.plus.iter().map(String::as_str))
+        .filter(|sample| matches!(sample.kind, SignalKind::Sense | SignalKind::Antisense))
+        .flat_map(|sample| sample.plus.iter().chain(&sample.minus).map(String::as_str))
         .collect();
-    let minus_paths: HashSet<&str> = samples
-        .iter()
-        .flat_map(|sample| sample.minus.iter().map(String::as_str))
-        .collect();
-    file_matrices
-        .iter()
-        .map(|(path, matrix)| {
-            let mut has_positive = false;
-            let mut has_negative = false;
-            for value in matrix.iter().flatten().filter(|value| value.is_finite()) {
-                has_positive |= *value > 0.0;
-                has_negative |= *value < 0.0;
-            }
-            if plus_paths.contains(path.as_str()) && has_negative {
+    signs.iter().map(|(path, &(has_positive, has_negative))| {
+            if has_positive && has_negative {
                 eprintln!(
-                    "WARNING: Plus track '{}' contains negative queried values and may already be transformed.",
+                    "WARNING: Signal '{}' contains both positive and negative values and may already be z-scored or log transformed.",
                     path
                 );
             }
-            if minus_paths.contains(path.as_str()) && has_positive && has_negative {
-                eprintln!(
-                    "WARNING: Minus track '{}' contains both positive and negative queried values.",
-                    path
-                );
-            }
-            if mode == "auto" && has_positive && has_negative {
-                eprintln!(
-                    "WARNING: --absolute-values auto is preserving mixed-sign values in '{}'. Use 'always' to force magnitudes or 'never' to explicitly preserve signs.",
-                    path
-                );
+            if mode == "never" && has_negative {
+                eprintln!("WARNING: Signal '{}' contains negative values with --absolutely-not or --absolute-values never.", path);
             }
             let use_absolute = match mode {
                 "always" => true,
                 "never" => false,
-                "auto" => has_negative && !has_positive,
+                "auto" => (!no_negation && stranded_paths.contains(path.as_str())) || (has_negative && !has_positive),
                 _ => unreachable!(),
             };
             (path.clone(), ValuePolicy { use_absolute })
@@ -745,7 +856,6 @@ fn processed_values(
     paths: &[String],
     file_matrices: &HashMap<String, Vec<Vec<f32>>>,
     policies: &HashMap<String, ValuePolicy>,
-    transform: &TransformParameters,
     region_index: usize,
     bin: usize,
 ) -> Vec<f32> {
@@ -753,7 +863,7 @@ fn processed_values(
         .iter()
         .map(|path| {
             let value = row_for_file(file_matrices, path, region_index)[bin];
-            let processed = if policies
+            if policies
                 .get(path)
                 .unwrap_or_else(|| panic!("Missing value policy for '{}'", path))
                 .use_absolute
@@ -761,31 +871,17 @@ fn processed_values(
                 value.abs()
             } else {
                 value
-            };
-            transform_value(processed, transform)
+            }
         })
         .collect()
 }
 
-fn processed_track_values<'a>(
-    paths: impl Iterator<Item = &'a String>,
-    file_matrices: &HashMap<String, Vec<Vec<f32>>>,
-    policies: &HashMap<String, ValuePolicy>,
-) -> Vec<f32> {
-    paths
-        .flat_map(|path| {
-            let use_absolute = policies
-                .get(path)
-                .unwrap_or_else(|| panic!("Missing value policy for '{}'", path))
-                .use_absolute;
-            file_matrices[path]
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|value| value.is_finite())
-                .map(move |value| if use_absolute { value.abs() } else { value })
-        })
-        .collect()
+fn strand_paths<'a>(sample: &'a SignalSample, region: &Region) -> &'a [String] {
+    match (sample.kind, region.strand == "+") {
+        (SignalKind::Sense, true) | (SignalKind::Antisense, false) => &sample.plus,
+        (SignalKind::Sense, false) | (SignalKind::Antisense, true) => &sample.minus,
+        _ => unreachable!(),
+    }
 }
 
 fn transform_parameters(
@@ -834,6 +930,8 @@ fn transform_parameters(
             "log10" => "log10",
             "zscore" => "zscore",
             "minmax" => "minmax",
+            "min" => "min",
+            "max" => "max",
             _ => unreachable!(),
         },
         pseudocount,
@@ -847,38 +945,56 @@ fn transform_parameters(
 
 fn build_transform_parameters(
     samples: &[SignalSample],
-    file_matrices: &HashMap<String, Vec<Vec<f32>>>,
-    policies: &HashMap<String, ValuePolicy>,
+    matrix: &[Vec<f32>],
+    keep_indices: &[usize],
+    width: usize,
     method: &str,
     pseudocount: &str,
     scope: &str,
+    no_negation: bool,
 ) -> Vec<TransformParameters> {
-    let global_values = (scope == "global")
-        .then(|| processed_track_values(file_matrices.keys(), file_matrices, policies));
+    let global_values = (scope == "global").then(|| {
+        keep_indices
+            .iter()
+            .flat_map(|&row| matrix[row].iter().copied())
+            .collect::<Vec<_>>()
+    });
     samples
         .iter()
-        .map(|sample| {
+        .enumerate()
+        .map(|(index, sample)| {
             let local_values;
             let values = if let Some(ref global) = global_values {
                 global.as_slice()
             } else {
-                local_values = processed_track_values(
-                    sample
-                        .unstranded
-                        .iter()
-                        .chain(sample.plus.iter())
-                        .chain(sample.minus.iter()),
-                    file_matrices,
-                    policies,
-                );
+                let columns = index * width..(index + 1) * width;
+                local_values = keep_indices
+                    .iter()
+                    .flat_map(|&row| matrix[row][columns.clone()].iter().copied())
+                    .collect::<Vec<_>>();
                 local_values.as_slice()
             };
-            transform_parameters(
+            let parameters = transform_parameters(
                 method,
                 pseudocount,
                 values,
-                matches!(sample.kind, SignalKind::Sense | SignalKind::Antisense),
-            )
+                !no_negation
+                    && matches!(method, "log2" | "log10")
+                    && matches!(sample.kind, SignalKind::Sense | SignalKind::Antisense),
+            );
+            if method == "min" && (scope != "global" || index == 0) {
+                let scope_label = if scope == "global" {
+                    "global scope".to_string()
+                } else {
+                    format!("sample '{}'", sample.label)
+                };
+                warn_zero_minimum(
+                    parameters.minimum.into(),
+                    parameters.maximum.into(),
+                    &scope_label,
+                );
+            }
+            parameters
         })
         .collect()
 }
@@ -895,21 +1011,25 @@ fn raw_transform_value(value: f32, parameters: &TransformParameters) -> f32 {
                 (value - parameters.mean) / parameters.standard_deviation
             }
         }
-        "minmax" => {
-            let range = parameters.maximum - parameters.minimum;
-            if range == 0.0 {
-                0.0
-            } else {
-                100.0 * (value - parameters.minimum) / range
-            }
-        }
+        "minmax" | "min" | "max" => scale_signal_percent(
+            parameters.method,
+            f64::from(value),
+            f64::from(parameters.minimum),
+            f64::from(parameters.maximum),
+        ) as f32,
         _ => unreachable!(),
     }
 }
 
 fn transform_value(value: f32, parameters: &TransformParameters) -> f32 {
+    if !value.is_finite() {
+        return f32::NAN;
+    }
+    if parameters.anchor_zero && parameters.pseudocount == 0.0 && value == 0.0 {
+        return 0.0;
+    }
     let transformed = raw_transform_value(value, parameters);
-    if !parameters.anchor_zero || parameters.method == "none" {
+    if !transformed.is_finite() || !parameters.anchor_zero || parameters.method == "none" {
         return transformed;
     }
     let zero = raw_transform_value(0.0, parameters);
@@ -924,11 +1044,9 @@ fn aggregate_signal_matrices(
     regions: &[Region],
     file_matrices: &HashMap<String, Vec<Vec<f32>>>,
     value_policies: &HashMap<String, ValuePolicy>,
-    transform_parameters: &[TransformParameters],
     replicate_summary: &str,
     strand_summary: &str,
     replicate_variation: &str,
-    no_negation: bool,
     bins_per_sample: usize,
 ) -> (Vec<Vec<f32>>, Option<Vec<Vec<f32>>>) {
     let with_variation = replicate_variation != "none";
@@ -939,15 +1057,14 @@ fn aggregate_signal_matrices(
             let mut signal_row = Vec::with_capacity(samples.len() * bins_per_sample);
             let mut variation_row =
                 with_variation.then(|| Vec::with_capacity(samples.len() * bins_per_sample));
-            for (sample_index, sample) in samples.iter().enumerate() {
+            for sample in samples {
                 for bin in 0..bins_per_sample {
-                    let (mut signal, variation_values) = match sample.kind {
+                    let (signal, variation_values) = match sample.kind {
                         SignalKind::Unstranded => {
                             let values = processed_values(
                                 &sample.unstranded,
                                 file_matrices,
                                 value_policies,
-                                &transform_parameters[sample_index],
                                 region_index,
                                 bin,
                             );
@@ -958,7 +1075,6 @@ fn aggregate_signal_matrices(
                                 &sample.plus,
                                 file_matrices,
                                 value_policies,
-                                &transform_parameters[sample_index],
                                 region_index,
                                 bin,
                             );
@@ -966,7 +1082,6 @@ fn aggregate_signal_matrices(
                                 &sample.minus,
                                 file_matrices,
                                 value_policies,
-                                &transform_parameters[sample_index],
                                 region_index,
                                 bin,
                             );
@@ -982,30 +1097,16 @@ fn aggregate_signal_matrices(
                             (summarize(&strand_values, strand_summary), observations)
                         }
                         SignalKind::Sense | SignalKind::Antisense => {
-                            let region_is_plus = region.strand == "+";
-                            let paths = match (sample.kind, region_is_plus) {
-                                (SignalKind::Sense, true) | (SignalKind::Antisense, false) => {
-                                    &sample.plus
-                                }
-                                (SignalKind::Sense, false) | (SignalKind::Antisense, true) => {
-                                    &sample.minus
-                                }
-                                _ => unreachable!(),
-                            };
                             let values = processed_values(
-                                paths,
+                                strand_paths(sample, region),
                                 file_matrices,
                                 value_policies,
-                                &transform_parameters[sample_index],
                                 region_index,
                                 bin,
                             );
                             (summarize(&values, replicate_summary), values)
                         }
                     };
-                    if matches!(sample.kind, SignalKind::Antisense) && !no_negation {
-                        signal = -signal;
-                    }
                     signal_row.push(signal);
                     if let Some(ref mut row) = variation_row {
                         row.push(variation(&variation_values, replicate_variation));
@@ -1016,10 +1117,11 @@ fn aggregate_signal_matrices(
         })
         .collect();
 
-    let signal = rows.iter().map(|(row, _)| row.clone()).collect();
+    let (signal, variation_rows): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     let variation = with_variation.then(|| {
-        rows.into_iter()
-            .map(|(_, row)| row.expect("variation row missing"))
+        variation_rows
+            .into_iter()
+            .map(|row| row.expect("variation row missing"))
             .collect()
     });
     (signal, variation)
@@ -1063,6 +1165,7 @@ fn matrix_dump(
     group_of_region: Vec<usize>,
     mut matrix: Vec<Vec<f32>>,
     mut variation_matrix: Option<Vec<Vec<f32>>>,
+    keep_indices: Vec<usize>,
     scale_regions: Scalingregions,
     ofile: &str,
     outfilenamematrix: Option<String>,
@@ -1070,11 +1173,6 @@ fn matrix_dump(
     outfilesortedregions: Option<String>,
     verbose: bool,
 ) {
-    // Filter rows first (before sorting/header generation) so group_boundaries are correct.
-    let keep_indices: Vec<usize> = (0..matrix.len())
-        .filter(|&i| !should_skip_row(&matrix[i], &scale_regions))
-        .collect();
-
     if verbose {
         println!(
             "Filtering: {} regions -> {} regions",
@@ -1100,6 +1198,13 @@ fn matrix_dump(
         keep_indices.iter().map(|&i| group_of_region[i]).collect();
     let (filtered_region_counts, filtered_regionslices) =
         group_counts_and_slices(&filtered_group_of_region, scale_regions.regionlabels.len());
+
+    let variation_header = || {
+        let mut metadata = scale_regions.clone();
+        metadata.transform = "none".to_owned();
+        metadata.antisense_negated = false;
+        header_matrix(&metadata, &filtered_region_counts, sortregions, sortusing)
+    };
 
     if sortregions != "keep" {
         if verbose {
@@ -1209,13 +1314,15 @@ fn matrix_dump(
                                 match sortusing {
                                     "mean" => mean_float(&subset),
                                     "median" => median_float(&subset),
+                                    "max" if scale_regions.scale < 0.0 => min_float(&subset),
                                     "max" => max_float(&subset),
+                                    "min" if scale_regions.scale < 0.0 => max_float(&subset),
                                     "min" => min_float(&subset),
                                     "sum" => sum_float(&subset),
                                     _ => panic!("Sortusing should be either mean, median, max, min, sum or region_length. Not {}", sortusing),
                                 }
                             };
-                            (ix + *start, metric)
+                            (ix + *start, scale_regions.scale * metric)
                         })
                         .collect::<Vec<_>>()
                         .iter()
@@ -1285,12 +1392,7 @@ fn matrix_dump(
         );
         if let (Some(file_name), Some(matrix)) = (&outfilenamevariation, &sortedvariation) {
             write_matrix(
-                header_matrix(
-                    &scale_regions,
-                    &filtered_region_counts,
-                    sortregions,
-                    sortusing,
-                ),
+                variation_header(),
                 matrix,
                 file_name,
                 &sortedregions,
@@ -1330,12 +1432,7 @@ fn matrix_dump(
         );
         if let (Some(file_name), Some(matrix)) = (&outfilenamevariation, &filtered_variation) {
             write_matrix(
-                header_matrix(
-                    &scale_regions,
-                    &filtered_region_counts,
-                    sortregions,
-                    sortusing,
-                ),
+                variation_header(),
                 matrix,
                 file_name,
                 &filtered_regions,

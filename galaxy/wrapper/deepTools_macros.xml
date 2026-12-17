@@ -8,6 +8,7 @@
         --transform '$transform'
         --transform-pseudocount '$transformPseudocount'
         --transform-scope '$transformScope'
+        $absolutelyNot
     </token>
     <xml name="transform_options">
         <param name="transform" type="select" label="Signal transformation">
@@ -15,14 +16,20 @@
             <option value="log2">log2 magnitude</option>
             <option value="log10">log10 magnitude</option>
             <option value="zscore">z-score magnitude</option>
-            <option value="minmax">scale magnitude to 0-100</option>
+            <option value="minmax">scale observed minimum and maximum to 0–100</option>
+            <option value="min">subtract the observed minimum, then express the difference as a percent of that minimum</option>
+            <option value="max">scale zero and observed maximum to 0–100</option>
         </param>
         <param name="transformPseudocount" type="text" value="auto"
             label="Transform pseudocount" help="For log transforms: none, auto, or a non-negative number."/>
         <param name="transformScope" type="select" label="Transformation scope">
             <option value="local" selected="true">local (per sample)</option>
             <option value="global">global (pooled samples)</option>
+            <yield/>
         </param>
+        <param argument="--absolutely-not" name="absolutelyNot" type="boolean"
+            truevalue="--absolutely-not" falsevalue="" label="Keep signed values before transforming"
+            help="By default transformations start from absolute signal. A warning is emitted for negative input when this option is enabled."/>
     </xml>
     <xml name="requirements">
         <requirements>
@@ -541,6 +548,11 @@ is vital to you, select Yes below.">
         <param argument="--blackListFileName" type="data" format="bed,gtf" multiple="true" optional="true" min="0"
             label="Blacklisted regions in BED/GTF format"
             help="One or more files containing regions to exclude from the analysis"/>
+    </xml>
+
+    <xml name="rust_blacklist">
+        <param argument="--blackListFileName" type="data" format="bed" multiple="true" optional="true" min="0" max="1"
+            label="BED blacklist" help="One BED file defining the genomic intervals to mask or exclude."/>
     </xml>
 
     <token name="@blacklist@">

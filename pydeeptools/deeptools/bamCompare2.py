@@ -8,7 +8,7 @@ from deeptools.parserCommon import existingFile
 
 
 def parseArguments():
-    parentParser = parserCommon.getParentArgParse()
+    parentParser = parserCommon.getParentArgParse(rust_bam=True)
     bamParser = parserCommon.read_options()
     normalizationParser = parserCommon.normalization_options()
     requiredArgs = getRequiredArgs()
@@ -79,8 +79,8 @@ def getOptionalArgs():
                           help='Method to use to scale the samples. '
                           'If a method is specified, then it will be used to compensate '
                           'for sequencing depth differences between the samples. '
-                          'As an alternative, this can be set to None and an option from '
-                          '--normalizeUsing <method> can be used. (Default: %(default)s)',
+                          'Selecting --normalizeUsing normalizes each BAM separately and disables '
+                          'read-count matching. (Default: %(default)s)',
                           choices=['readCount', 'None'],
                           default='readCount')
 
@@ -105,8 +105,8 @@ def getOptionalArgs():
 
     optional.add_argument('--scaleFactors',
                           help='Set this parameter manually to avoid the computation of '
-                          'scaleFactors. The format is scaleFactor1:scaleFactor2.'
-                          'For example, --scaleFactor 0.7:1 will cause the first BAM file to'
+                          'scaleFactors. The format is scaleFactor1:scaleFactor2. Both factors may be zero. '
+                          'For example, --scaleFactors 0.7:1 will cause the first BAM file to '
                           'be multiplied by 0.7, while not scaling '
                           'the second BAM file (multiplication with 1).',
                           default=None,
@@ -234,8 +234,8 @@ def main(args=None):
             print("Please provide one scale factor, or two by a ':'.")
             sys.exit()
     else:
-        args.sf1 = 0.0
-        args.sf2 = 0.0
+        args.sf1 = None
+        args.sf2 = None
     if len(args.pseudocount) == 1:
         args.pseudocount1 = float(args.pseudocount[0])
         args.pseudocount2 = float(args.pseudocount[0])
@@ -273,9 +273,11 @@ def main(args=None):
         args.skipNonCoveredRegions,
         args.skipZeroOverZero,
         args.binSize, # bin size
+        args.smoothLength or 0,
         args.region, # regions
         args.verbose, # verbose
         args.no_collapse, # collapse the ofile or not.
         args.transform,
         str(args.transform_pseudocount),
+        args.absolutely_not,
     )

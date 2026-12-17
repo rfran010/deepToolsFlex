@@ -1,3 +1,4 @@
+import math
 import os
 
 import pyBigWig
@@ -22,6 +23,9 @@ def bedGraphToBigWig(chromSizes, bedGraphFiles, bigWigPath):
             with open(bg) as f:
                 for line in f:
                     interval = line.split()
+                    value = float(interval[3])
+                    if math.isnan(value):
+                        continue
                     # Buffer up to a million entries
                     if interval[0] != lastChrom or len(starts) == 1000000:
                         if lastChrom is not None:
@@ -29,11 +33,11 @@ def bedGraphToBigWig(chromSizes, bedGraphFiles, bigWigPath):
                         lastChrom = interval[0]
                         starts = [int(interval[1])]
                         ends = [int(interval[2])]
-                        vals = [float(interval[3])]
+                        vals = [value]
                     else:
                         starts.append(int(interval[1]))
                         ends.append(int(interval[2]))
-                        vals.append(float(interval[3]))
+                        vals.append(value)
             os.remove(bg)
     if len(starts) > 0:
         bw.addEntries([lastChrom] * len(starts), starts, ends=ends, values=vals)

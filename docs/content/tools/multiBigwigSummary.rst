@@ -12,6 +12,12 @@ multiBigwigSummary
    :nodefault:
 
 
+Bin averages are calculated from the underlying bigWig intervals.
+Identical per-base signal yields the same summaries regardless of the
+file's zoom levels. Blacklisted genome bins retain their rows as NaN.
+In BED-file mode only unmasked bases contribute, and a fully masked
+region retains a row of NaN values.
+
 Example
 ~~~~~~~
 

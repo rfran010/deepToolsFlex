@@ -11,6 +11,21 @@ The region on chromosome 9 starting around position 3 million marks the start of
 
 .. image:: ../../images/feature-blacklist1.png
 
-Note that the signal outside of the blacklisted region is slightly depressed due to the blacklisted region. Using the `--blackListFileName` option available throughout deepTools. The subtraction of these regions is accounted for in all normalizations.
+The ``--blackListFileName`` option excludes signal from affected regions.
+The Rust-backed tools take one BED file and merge overlapping intervals.
+BED endpoints are half-open, so an interval ending at coordinate 100
+excludes bases up to 99.
 
-.. note:: Some programs, such as ``bamCoverage``, can use the number of reads in a file to estimate coverage for the purposes of normalization. Reads in blacklisted regions are subtracted for this purpose, but do note that the number of reads in blacklisted regions is computed by counting the number of reads fully contained within each region. Consequently, if you use regions that are overlapping, it's possible to double count the number of reads that will be blacklisted and thereby decrease the reliability of the normalization. As of version 2.5.5, deepTools will print a warning and quit if there are overlapping blacklist regions. It will also issue a warning if any of them are closer than 1kb, as this is unlikely to be biologically reasonable (in practice it will likely underestimate the number of reads and regions that actually SHOULD be blacklisted).
+Coverage and bigWig comparison tracks mask any bin that overlaps the
+blacklist. A masked bin keeps its span, appearing as NaN in bedGraph or
+as an uncovered span in bigWig. BAM filtering also excludes alignments
+whose reference spans overlap the blacklist. BAM normalization counts
+eligible reads, and BPM uses the sum of eligible bin counts across the
+full input.
+
+``computeMatrix`` and ``multiBigwigSummary BED-file`` use the unmasked
+portion of each feature and keep its row. A bin or region wholly covered
+by the blacklist is missing. ``multiBamSummary BED-file`` keeps rows for
+blacklisted regions and reports missing counts when their selected bases
+are fully masked. Separate filters such as ``computeMatrix --skipZeros``
+can still remove rows.

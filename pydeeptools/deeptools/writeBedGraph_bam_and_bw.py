@@ -43,7 +43,7 @@ def writeBedGraph_wrapper(args):
 def writeBedGraph_worker(
         chrom, start, end, tileSize, defaultFragmentLength,
         bamOrBwFileList, func, funcArgs, extendPairedEnds=True, smoothLength=0,
-        skipZeroOverZero=False, missingDataAsZero=False, fixedStep=False):
+        skipZeroOverZero=False, missingDataAsZero=False, fixedStep=False, blacklist=()):
     r"""
     Writes a bedgraph having as base a number of bam files.
 
@@ -77,7 +77,19 @@ def writeBedGraph_worker(
     with tempfile.NamedTemporaryFile(delete=False) as _file:
         previousValue = None
         lengthCoverage = len(coverage[0])
+        masked = np.zeros(lengthCoverage, dtype=bool)
+        for left, right in blacklist:
+            first = max(left - start, 0) // tileSize
+            last = (min(right, end) - start + tileSize - 1) // tileSize
+            masked[first:last] = True
         for tileIndex in range(lengthCoverage):
+            if masked[tileIndex]:
+                if not fixedStep and previousValue is not None and np.isfinite(previousValue):
+                    _file.write(toBytes(f"{chrom}\t{writeStart}\t{writeEnd}\t{previousValue:g}\n"))
+                previousValue = None
+                tile_start = start + tileIndex * tileSize
+                _file.write(toBytes(f"{chrom}\t{tile_start}\t{min(tile_start + tileSize, end)}\tnan\n"))
+                continue
 
             tileCoverage = []
             for index in range(len(bamOrBwFileList)):
@@ -87,7 +99,7 @@ def writeBedGraph_worker(
                     # ignore "Mean of empty slice"/ all-NaN RuntimeWarning
                     with np.errstate(all='ignore'):
                         tileCoverage.append(
-                            np.mean(coverage[index][vectorStart:vectorEnd]))
+                            np.mean(coverage[index][vectorStart:vectorEnd][~masked[vectorStart:vectorEnd]]))
                 else:
                     try:
                         tileCoverage.append(coverage[index][tileIndex])
@@ -96,7 +108,9 @@ def writeBedGraph_worker(
                                  "files. Remove this chromosome from the bigwig file "
                                  "to continue")
 
-            if skipZeroOverZero and np.sum(tileCoverage) == 0:
+            if skipZeroOverZero and all(count == 0 for count in tileCoverage):
+                if not fixedStep and previousValue is not None and np.isfinite(previousValue):
+                    _file.write(toBytes(f"{chrom}\t{writeStart}\t{writeEnd}\t{previousValue:g}\n"))
                 previousValue = None
                 continue
 
@@ -126,8 +140,8 @@ def writeBedGraph_worker(
                     writeStart = writeEnd
                     writeEnd = min(writeStart + tileSize, end)
 
-        if (not fixedStep) and previousValue and (writeStart != end) and (not np.isnan(previousValue)):
-            _file.write(toBytes(f"{chrom}\t{writeStart}\t{end}\t{previousValue:g}\n"))
+        if not fixedStep and previousValue is not None and writeStart < writeEnd and np.isfinite(previousValue):
+            _file.write(toBytes(f"{chrom}\t{writeStart}\t{writeEnd}\t{previousValue:g}\n"))
 
         tempFileName = _file.name
     return chrom, start, end, tempFileName
@@ -138,7 +152,7 @@ def writeBedGraph(
         func, funcArgs, tileSize=25, region=None, blackListFileName=None, numberOfProcessors=1,
         format="bedgraph", extendPairedEnds=True, missingDataAsZero=False,
         skipZeroOverZero=False, smoothLength=0, fixedStep=False, verbose=False,
-        transform="none", transformPseudocount="auto", transformScope="local"):
+        transform="none", transformPseudocount="auto", transformScope="local", absolutelyNot=False):
     r"""
     Given a list of bamfiles, a function and a function arguments,
     this method writes a bedgraph file (or bigwig) file
@@ -194,6 +208,7 @@ def writeBedGraph(
                                  if k in cCommon_number and
                                  cCommon_number[k] == len(bamOrBwFileList)]
 
+    genomeChunkLength = max(tileSize, genomeChunkLength - genomeChunkLength % tileSize)
     if region:
         # in case a region is used, append the tilesize
         region += f":{tileSize}"
@@ -206,6 +221,7 @@ def writeBedGraph(
                               genomeChunkLength=genomeChunkLength,
                               region=region,
                               blackListFileName=blackListFileName,
+                              maskBlackList=True,
                               numberOfProcessors=numberOfProcessors,
                               verbose=verbose)
 
@@ -216,7 +232,7 @@ def writeBedGraph(
     res = [[chrom_order[x[0]], x[1], x[2], x[3]] for x in res]
     res.sort()
 
-    if transform != "none":
+    if transform != "none" or absolutelyNot:
         records = []
         values = []
         for item in res:
@@ -225,15 +241,19 @@ def writeBedGraph(
                     fields = line.rstrip().split("\t")
                     records.append((item[3], fields[:3]))
                     values.append(float(fields[3]))
+        if transform == "none":
+            signal_transform.warn_signed_signal(np.asarray(values), outputFileName, absolutelyNot)
+    if transform != "none":
         transformed = signal_transform.transform_samples(
             [np.asarray(values)], transform, transformPseudocount,
-            transformScope, labels=[outputFileName])[0]
+            transformScope, labels=[outputFileName], absolutely_not=absolutelyNot,
+            weights=[[int(fields[2]) - int(fields[1]) for _, fields in records]])[0]
         handles = {}
         with ExitStack() as stack:
-            for (path, fields), value in zip(records, transformed):
+            for (path, fields), original, value in zip(records, values, transformed):
                 if path not in handles:
                     handles[path] = stack.enter_context(open(path + ".transformed", "w"))
-                if np.isfinite(value):
+                if np.isfinite(value) or np.isnan(original):
                     handles[path].write("\t".join(fields) + f"\t{value:g}\n")
         for item in res:
             transformed_path = item[3] + ".transformed"

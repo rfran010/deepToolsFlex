@@ -146,5 +146,6 @@ def main(args=None):
         extendPairedEnds=False,
         transform=args.transform,
         transformPseudocount=args.transform_pseudocount,
+        absolutelyNot=args.absolutely_not,
         transformScope=args.transform_scope,
     )

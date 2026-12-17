@@ -2,11 +2,12 @@
 
 import argparse
 import sys
+from collections import defaultdict
 from itertools import pairwise
 
 import numpy as np
 
-TRANSFORMS = ("none", "log2", "log10", "zscore", "minmax")
+TRANSFORMS = ("none", "log2", "log10", "zscore", "minmax", "min", "max")
 SCOPES = ("local", "global")
 
 
@@ -25,31 +26,48 @@ def pseudocount(value):
     return parsed
 
 
-def add_arguments(parser):
+def add_arguments(parser, *, plot=False, magnitude_options=True):
     """Add the common transform CLI options to an argument parser."""
     group = parser.add_argument_group("Signal transformation options")
     group.add_argument(
         "--transform", choices=TRANSFORMS, default="none",
-        help="Transform signal magnitudes before output or plotting. 'minmax' scales to 0-100.",
+        help="Transform absolute signal by default. 'minmax' maps the observed range to 0-100. "
+             "'min' subtracts the observed minimum and divides by that minimum in percent. "
+             "'max' divides by the observed maximum in percent.",
     )
     group.add_argument(
         "--transform-pseudocount", type=pseudocount, default="auto",
         help="Pseudocount for log transforms: none, auto (half the smallest positive value), or FLOAT.",
     )
     group.add_argument(
-        "--transform-scope", choices=SCOPES, default="local",
-        help="Calculate transform statistics independently per sample or from all samples together.",
+        "--transform-scope", choices=(*SCOPES, "scaleGroups") if plot else SCOPES, default="local",
+        help="Calculate statistics per sample or pool globally. Plotters also accept scaleGroups.",
     )
+    if magnitude_options:
+        group.add_argument(
+            "--absolutely-not", "--absolutelyNot", action="store_true",
+            help="Transform signed input without taking absolute values. Warn if a track contains negatives.",
+        )
+    if plot:
+        group.add_argument(
+            "--no-negation", "--noNegation", action="store_true",
+            help="Keep the ordinary transformed values for sense and antisense without shifting or negating.",
+        )
     return parser
 
 
-def _warn_mixed_sign(values, label):
+def warn_signed_signal(values, label, absolutely_not):
     finite = np.asarray(values)[np.isfinite(values)]
-    if np.any(finite < 0) and np.any(finite > 0):
-        sys.stderr.write(
-            f"WARNING: Signal '{label}' contains both positive and negative values; "
-            "transformations use their absolute magnitudes.\n"
-        )
+    if np.any(finite < 0):
+        if np.any(finite > 0):
+            sys.stderr.write(
+                f"WARNING: Signal '{label}' contains both positive and negative values "
+                "and may already be z-scored or log transformed.\n"
+            )
+        if absolutely_not:
+            sys.stderr.write(
+                f"WARNING: Signal '{label}' contains negative values with --absolutely-not.\n"
+            )
 
 
 def _resolve_pseudocount(values, setting):
@@ -61,10 +79,14 @@ def _resolve_pseudocount(values, setting):
     return float(np.min(positive) / 2.0) if positive.size else 0.0
 
 
-def _transform(values, method, pseudocount_setting, stats_values):
-    result = np.abs(np.asarray(values, dtype=float))
-    stats = np.abs(np.asarray(stats_values, dtype=float))
-    finite_stats = stats[np.isfinite(stats)]
+def _transform(values, method, pseudocount_setting, stats_values, stats_weights=None):
+    result = np.array(values, dtype=float, copy=True)
+    stats = np.asarray(stats_values, dtype=float)
+    valid = np.isfinite(stats)
+    if stats_weights is not None:
+        valid &= stats_weights > 0
+        stats_weights = stats_weights[valid]
+    finite_stats = stats[valid]
     if method in ("log2", "log10"):
         pc = _resolve_pseudocount(finite_stats, pseudocount_setting)
         result = result + pc
@@ -72,47 +94,89 @@ def _transform(values, method, pseudocount_setting, stats_values):
             result = np.log2(result) if method == "log2" else np.log10(result)
         result[~np.isfinite(result)] = np.nan
     elif method == "zscore":
-        mean = np.mean(finite_stats) if finite_stats.size else np.nan
-        std = np.std(finite_stats) if finite_stats.size else np.nan
+        mean = np.average(finite_stats, weights=stats_weights) if finite_stats.size else np.nan
+        std = np.sqrt(np.average((finite_stats - mean) ** 2, weights=stats_weights)) if finite_stats.size else np.nan
         result = np.zeros_like(result) if not np.isfinite(std) or std == 0 else (result - mean) / std
-    elif method == "minmax":
+    elif method in ("minmax", "min", "max"):
         if finite_stats.size:
-            lower, upper = 0.0, np.max(finite_stats)
-            result = np.zeros_like(result) if upper == lower else 100.0 * (result - lower) / (upper - lower)
+            lower = 0.0 if method == "max" else np.min(finite_stats)
+            upper = np.max(finite_stats)
+            denominator = lower if method == "min" else upper - lower
+            if denominator != 0:
+                result = 100.0 * (result - lower) / denominator
+            else:
+                result.fill(np.nan if method == "min" and upper != 0 else 0.0)
         else:
             result[:] = np.nan
+    result[~np.isfinite(values)] = np.nan
     return result
 
 
 def transform_samples(samples, method="none", pseudocount_setting="auto", scope="local",
-                      labels=None, polarities=None):
+                      labels=None, polarities=None, *, weights=None, absolutely_not=False,
+                      no_negation=False, scale_groups=None):
     """Transform a sequence of sample arrays, preserving each array's shape."""
     arrays = [np.asarray(sample, dtype=float) for sample in samples]
-    if method == "none":
-        return [array.copy() for array in arrays]
     labels = labels or [f"sample {index + 1}" for index in range(len(arrays))]
     polarities = polarities or [None] * len(arrays)
-    for array, label in zip(arrays, labels):
-        _warn_mixed_sign(array, label)
-    pooled = np.concatenate([array.ravel() for array in arrays]) if arrays else np.array([])
+    if method != "none" or absolutely_not:
+        for array, label in zip(arrays, labels):
+            warn_signed_signal(array, label, absolutely_not)
+    if method == "none":
+        return [array.copy() for array in arrays]
+    if not absolutely_not:
+        arrays = [np.abs(array) for array in arrays]
+
+    keys = ([0] * len(arrays) if scope == "global" else
+            list(scale_groups) if scale_groups is not None else list(range(len(arrays))))
+    weight_arrays = [np.asarray(weight, dtype=float) for weight in weights] if weights is not None else [None] * len(arrays)
+    members = defaultdict(list)
+    for index, key in enumerate(keys):
+        members[key].append(index)
+    stats = {
+        key: (
+            np.concatenate([arrays[i].ravel() for i in indices]),
+            np.concatenate([weight_arrays[i].ravel() for i in indices]) if weights is not None else None,
+        )
+        for key, indices in members.items()
+    }
+
+    if method == "min":
+        for key, (pooled, pooled_weights) in stats.items():
+            eligible = np.isfinite(pooled)
+            if pooled_weights is not None:
+                eligible &= pooled_weights > 0
+            finite = pooled[eligible]
+            if finite.size and np.min(finite) == 0:
+                scope_label = ("global scope" if scope == "global" else
+                               f"scale group {key!r}" if scale_groups is not None else
+                               f"sample {labels[members[key][0]]!r}")
+                outcome = ("The data are all zero and remain zero." if np.max(finite) == 0 else
+                           "Division by zero is undefined, so the transformed values are missing.")
+                sys.stderr.write(f"WARNING: --transform min observed a zero minimum for {scope_label}. {outcome}\n")
+
     output = []
-    for array, polarity in zip(arrays, polarities):
-        stats = pooled if scope == "global" else array
-        transformed = _transform(array, method, pseudocount_setting, stats)
-        if polarity in ("sense", "antisense"):
-            zero = _transform(np.array([0.0]), method, pseudocount_setting, stats)[0]
-            if not np.isfinite(zero):
-                if np.any(np.abs(array[np.isfinite(array)]) > 0):
-                    raise ValueError(
-                        "Stranded log transformations require a positive "
-                        "--transform-pseudocount (use 'auto' or FLOAT > 0)."
-                    )
-                transformed = np.zeros_like(transformed)
-            else:
-                # Anchor raw zero signal at transformed zero. This retains the
-                # selected scale while making signal strength a distance from
-                # the biological zero rather than from an observed extremum.
-                transformed = np.maximum(transformed - zero, 0.0)
+    for array, polarity, key in zip(arrays, polarities, keys):
+        pooled, pooled_weights = stats[key]
+        transformed = _transform(array, method, pseudocount_setting, pooled, pooled_weights)
+        if not no_negation and polarity in ("sense", "antisense"):
+            if method == "zscore":
+                finite = transformed[np.isfinite(transformed)]
+                if finite.size:
+                    transformed -= np.min(finite)
+            elif method in ("log2", "log10"):
+                zero = _transform(np.array([0.0]), method, pseudocount_setting, pooled, pooled_weights)[0]
+                if not np.isfinite(zero):
+                    if np.any(array[np.isfinite(array)] > 0):
+                        raise ValueError(
+                            "Stranded log transformations require a positive "
+                            "--transform-pseudocount (use 'auto' or FLOAT > 0)."
+                        )
+                    transformed = np.where(array == 0.0, 0.0, np.nan)
+                else:
+                    transformed = np.maximum(transformed - zero, 0.0)
+            elif method == "max":
+                transformed = np.maximum(transformed, 0.0)
             if polarity == "antisense":
                 transformed = -transformed
         output.append(transformed)
@@ -120,10 +184,13 @@ def transform_samples(samples, method="none", pseudocount_setting="auto", scope=
 
 
 def transform_matrix(matrix, sample_boundaries, sample_labels, method, pseudocount_setting, scope,
-                     sample_kinds=None):
+                     sample_kinds=None, *, absolutely_not=False, no_negation=False,
+                     scale_groups=None, region_boundaries=None):
     """Transform sample blocks in a computeMatrix matrix in place."""
-    boundaries = list(pairwise(sample_boundaries))
-    samples = [matrix[:, start:end] for start, end in boundaries]
+    if method == "none" and not absolutely_not:
+        return
+    columns = list(pairwise(sample_boundaries))
+    rows = list(pairwise(region_boundaries)) if region_boundaries is not None else [(0, len(matrix))]
     if sample_kinds and len(sample_kinds) == len(sample_labels):
         polarities = [kind if kind in ("sense", "antisense") else None for kind in sample_kinds]
     else:
@@ -131,7 +198,12 @@ def transform_matrix(matrix, sample_boundaries, sample_labels, method, pseudocou
             "antisense" if label.endswith("_antisense") else "sense" if label.endswith("_sense") else None
             for label in sample_labels
         ]
-    transformed = transform_samples(samples, method, pseudocount_setting, scope, sample_labels, polarities)
-    for values, (start, end) in zip(transformed, boundaries):
-        matrix[:, start:end] = values
-
+    blocks = [matrix[r0:r1, c0:c1] for r0, r1 in rows for c0, c1 in columns]
+    if region_boundaries is not None:
+        scale_groups = [key for key in scale_groups for _ in columns]
+    transformed = transform_samples(
+        blocks, method, pseudocount_setting, scope, list(sample_labels) * len(rows), polarities * len(rows),
+        absolutely_not=absolutely_not, no_negation=no_negation, scale_groups=scale_groups,
+    )
+    for block, values in zip(blocks, transformed):
+        block[:] = values

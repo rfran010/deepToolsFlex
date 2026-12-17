@@ -4,7 +4,7 @@ mod scale_factor_tests {
     use super::*;
 
     fn sf(method: Normalization, preset: Option<f32>) -> Result<f32, NormalizationError> {
-        scale_factor(method, 1000, 10, 10000, 20.0, preset)
+        scale_factor(method, 1000, 1000, 10, 10000, 20.0, preset)
     }
 
     #[test]
@@ -19,7 +19,7 @@ mod scale_factor_tests {
 
     #[test]
     fn test_scale_factor_bpm() {
-        assert_eq!(sf(Normalization::Bpm, None).unwrap(), 999.99994);
+        assert_eq!(sf(Normalization::Bpm, None).unwrap(), 1000.0);
     }
 
     #[test]
@@ -34,38 +34,60 @@ mod scale_factor_tests {
 
     #[test]
     fn test_preset_scalefactor() {
-        assert_eq!(sf(Normalization::Rpkm, Some(5.5)).unwrap(), 5.5);
+        assert_eq!(
+            sf(Normalization::Rpkm, Some(5.5)).unwrap(),
+            sf(Normalization::Rpkm, None).unwrap() * 5.5
+        );
     }
 
     #[test]
     fn test_rpgc_needs_genome_size() {
         assert_eq!(
-            scale_factor(Normalization::Rpgc, 1000, 10, 0, 20.0, None),
+            scale_factor(Normalization::Rpgc, 1000, 1000, 10, 0, 20.0, None),
             Err(NormalizationError::MissingEffectiveGenomeSize)
         );
     }
 
     #[test]
-    fn test_preset_skips_rpgc_genome_size_check() {
+    fn test_preset_requires_rpgc_genome_size() {
         assert_eq!(
-            scale_factor(Normalization::Rpgc, 1000, 10, 0, 20.0, Some(2.0)),
-            Ok(2.0)
+            scale_factor(Normalization::Rpgc, 1000, 1000, 10, 0, 20.0, Some(2.0)),
+            Err(NormalizationError::MissingEffectiveGenomeSize)
         );
     }
 
     #[test]
-    fn test_zero_mapped_reads_gives_non_finite() {
-        // Same as previous releases: no error, the scale factor is inf.
-        for m in [Normalization::Rpkm, Normalization::Cpm, Normalization::Bpm, Normalization::Rpgc] {
-            let sf = scale_factor(m, 0, 10, 10000, 20.0, None).unwrap();
-            assert!(!sf.is_finite(), "{:?} with zero mapped reads gave {}", m, sf);
-        }
+    fn test_bpm_uses_bin_sum() {
+        assert_eq!(
+            scale_factor(Normalization::Bpm, 100, 400, 10, 0, 0.0, None),
+            Ok(2500.0)
+        );
+        assert_eq!(
+            scale_factor(Normalization::Bpm, 100, 0, 10, 0, 0.0, None),
+            Err(NormalizationError::NoBinnedCounts)
+        );
     }
 
     #[test]
-    fn test_zero_mapped_reads_ok_for_none_and_preset() {
-        assert_eq!(scale_factor(Normalization::None, 0, 10, 10000, 20.0, None), Ok(1.0));
-        assert_eq!(scale_factor(Normalization::Cpm, 0, 10, 10000, 20.0, Some(3.0)), Ok(3.0));
+    fn test_zero_mapped_reads_is_an_error_for_normalization() {
+        for method in [Normalization::Rpkm, Normalization::Cpm, Normalization::Rpgc] {
+            assert_eq!(
+                scale_factor(method, 0, 0, 10, 10000, 20.0, None),
+                Err(NormalizationError::NoMappedReads)
+            );
+        }
+        assert_eq!(
+            scale_factor(Normalization::None, 0, 0, 10, 10000, 20.0, Some(3.0)),
+            Ok(3.0)
+        );
+    }
+
+    #[test]
+    fn test_rpgc_rejects_zero_read_length() {
+        assert_eq!(
+            scale_factor(Normalization::Rpgc, 1000, 1000, 10, 10000, 0.0, None),
+            Err(NormalizationError::MissingReadLength)
+        );
     }
 }
 
@@ -84,7 +106,10 @@ mod parse_tests {
 
     #[test]
     fn test_parse_scale_factors_method() {
-        assert_eq!("readCount".parse::<ScaleFactorsMethod>(), Ok(ScaleFactorsMethod::ReadCount));
+        assert_eq!(
+            "readCount".parse::<ScaleFactorsMethod>(),
+            Ok(ScaleFactorsMethod::ReadCount)
+        );
         assert!(matches!(
             "bogus".parse::<ScaleFactorsMethod>(),
             Err(NormalizationError::UnknownMethod { .. })
@@ -97,8 +122,16 @@ mod bamcompare_scale_factor_tests {
 
     fn samples() -> [SampleStats; 2] {
         [
-            SampleStats { mapped: 1000, readlen: 20.0 },
-            SampleStats { mapped: 2000, readlen: 20.0 },
+            SampleStats {
+                binned_total: 1000,
+                mapped: 1000,
+                readlen: 20.0,
+            },
+            SampleStats {
+                binned_total: 1000,
+                mapped: 2000,
+                readlen: 20.0,
+            },
         ]
     }
 
@@ -150,15 +183,27 @@ mod bamcompare_zero_reads_tests {
 
     #[test]
     fn test_readcount_with_an_empty_sample() {
-        // Same as previous releases: 0/0 for the empty sample, 0/2000 for the other.
         let samples = [
-            SampleStats { mapped: 0, readlen: 20.0 },
-            SampleStats { mapped: 2000, readlen: 20.0 },
+            SampleStats {
+                binned_total: 1000,
+                mapped: 0,
+                readlen: 20.0,
+            },
+            SampleStats {
+                binned_total: 1000,
+                mapped: 2000,
+                readlen: 20.0,
+            },
         ];
-        let (sf1, sf2) =
-            scale_factor_bamcompare(ScaleFactorsMethod::ReadCount, samples, 10, 10000, Normalization::None)
-                .unwrap();
-        assert!(sf1.is_nan(), "expected NaN, got {}", sf1);
-        assert_eq!(sf2, 0.0);
+        assert_eq!(
+            scale_factor_bamcompare(
+                ScaleFactorsMethod::ReadCount,
+                samples,
+                10,
+                10000,
+                Normalization::None
+            ),
+            Err(NormalizationError::NoMappedReads)
+        );
     }
 }

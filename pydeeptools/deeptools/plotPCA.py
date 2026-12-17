@@ -108,6 +108,10 @@ def plotCorrelationArgs():
                           nargs=2,
                           default=[1, 2])
 
+    optional.add_argument('--legacy-loadings', '--legacyLoadings', action='store_true',
+                          help='Use deepTools 3.5.1-style PCA loadings for sample coordinates '
+                               'and report squared singular values.')
+
     optional.add_argument('--log2',
                           help='log2 transform the datapoints prior to computing '
                           'the PCA. Note that 0.01 is added to all values to '
@@ -189,7 +193,8 @@ def main(args=None):
                                     cols=args.colors,
                                     marks=args.markers,
                                     add_labels=args.addLabels,
-                                    ggplot=args.ggplot)
+                                    ggplot=args.ggplot,
+                                    legacy_loadings=args.legacy_loadings)
 
     if args.outFileNameData is not None:
         with open(args.outFileNameData, "w") as of:

@@ -18,6 +18,7 @@
             #if str($advancedOpt.showAdvancedOpt) == 'yes':
                 @PLOTWIDTHHEIGHT@
                 $advancedOpt.log2
+                $advancedOpt.legacy_loadings
                 --PCs $advancedOpt.PCs
                 --ntop $advancedOpt.ntop
                 #if $advancedOpt.colors:
@@ -46,6 +47,8 @@
                 help="The principal components to plot. If specified, you must provide two different integers, greater than zero, separated by a space. An example (and the default) is '1 2'." />
             <param argument="--ntop" label="Number of rows to use" value="1000" type="integer"
                 help="Use only the top N most variable rows in the original matrix. Specifying 0 will result in all rows being used. The default is 1000." />
+            <param argument="--legacy-loadings" type="boolean" truevalue="--legacy-loadings" falsevalue=""
+                label="Use deepTools 3.5.1-style sample loadings" help="Plot sample loadings and export squared singular values."/>
             <param argument="--log2" type="boolean" truevalue="--log2" falsevalue="" label="log2 transform data" help="log2 transform the datapoints prior to computing the PCA. Note that 0.01 is added to all values to prevent 0 values from becoming -infinity. Using this option with input that contains negative values will result in an error." />
             <param argument="--colors" type="text" label="Symbol colors" value="" optional="true"
                 help="A list of colors for the symbols. Color names and html hex string (e.g., #eeff22) are accepted. The color names should be space separated. For example, --colors 'red blue green'. If not specified, the symbols will be given automatic colors." />
@@ -88,6 +91,10 @@
         </test>
     </tests>
     <help>
+
+The plotted coordinates are sample scores. Results may differ from deepTools 3.5.1
+for the same input archive.
+
 <![CDATA[
 
 What it does

@@ -150,7 +150,7 @@
                     For example, if you know of copy number variations between samples then you may want to exclude these.
                     Another typical example is the difference in chromosome X copies between males and females in many species.
                     Example inputs are chrX,chrY,chr3 or chr10:12220-128932"/>
-            <expand macro="blacklist"/>
+            <expand macro="rust_blacklist"/>
         </expand>
     </inputs>
     <outputs>
@@ -265,6 +265,12 @@
         </test>
     </tests>
     <help>
+
+Regional coverage uses genome-aligned bins and genome-wide normalization counts.
+Each BAM is smoothed before comparison. Skipped bins remain gaps in the output.
+One optional BED blacklist excludes overlapping reads and masks overlapping bins.
+BPM uses the full-input sum of eligible raw bin counts for each BAM.
+
 <![CDATA[
 
 What it does

@@ -20,59 +20,47 @@ impl BlacklistIndex {
                 .or_default()
                 .push((r.get_startu(), r.get_endu()));
         }
-        for v in chroms.values_mut() {
-            v.sort_unstable_by_key(|&(s, _)| s);
+        for intervals in chroms.values_mut() {
+            intervals.sort_unstable();
+            let mut merged: Vec<(u32, u32)> = Vec::with_capacity(intervals.len());
+            for &(start, end) in intervals.iter() {
+                if let Some(last) = merged.last_mut().filter(|last| last.1 >= start) {
+                    last.1 = last.1.max(end);
+                } else {
+                    merged.push((start, end));
+                }
+            }
+            *intervals = merged;
         }
         Self { chroms }
     }
 
     pub fn contains(&self, chrom: &str, pos: u32) -> bool {
-        let list = match self.chroms.get(chrom) {
-            Some(l) => l,
-            None => return false,
-        };
-        match list.binary_search_by_key(&pos, |&(s, _)| s) {
-            Ok(ix) => list[ix].1 >= pos,
-            Err(ix) => {
-                if ix > 0 && list[ix - 1].0 <= pos && list[ix - 1].1 >= pos {
-                    return true;
-                }
-                if ix < list.len() && list[ix].0 <= pos && list[ix].1 >= pos {
-                    return true;
-                }
-                false
-            }
-        }
+        self.overlaps(chrom, pos, pos.saturating_add(1))
     }
 
-    // pub fn overlaps(&self, chrom: &str, start: u32, end: u32) -> bool {
-    //     // Returns true if any position in [start, end) falls within a blacklisted region.
-    //     let list = match self.chroms.get(chrom) {
-    //         Some(l) => l,
-    //         None => return false,
-    //     };
-    //     // Find the first blacklist entry with start >= start (or the one just before it)
-    //     match list.binary_search_by_key(&start, |&(s, _)| s) {
-    //         Ok(ix) => list[ix].1 > start,
-    //         Err(ix) => {
-    //             // Check the entry just before ix (its start < `start`), see if it extends past `start`
-    //             if ix > 0 && list[ix - 1].1 > start {
-    //                 return true;
-    //             }
-    //             // Check entries starting from ix onward, as long as their start < end
-    //             if ix < list.len() && list[ix].0 < end {
-    //                 return true;
-    //             }
-    //             false
-    //         }
-    //     }
-    // }
+    pub fn covers(&self, chrom: &str, start: u32, end: u32) -> bool {
+        self.chroms.get(chrom).is_some_and(|intervals| {
+            let index = intervals.partition_point(|&(_, right)| right <= start);
+            start < end
+                && intervals
+                    .get(index)
+                    .is_some_and(|&(left, right)| left <= start && end <= right)
+        })
+    }
+
+    pub fn overlaps(&self, chrom: &str, start: u32, end: u32) -> bool {
+        self.chroms.get(chrom).is_some_and(|intervals| {
+            let index = intervals.partition_point(|&(_, right)| right <= start);
+            start < end && intervals.get(index).is_some_and(|&(left, _)| left < end)
+        })
+    }
 }
 
 #[derive(Clone)]
 pub struct Alignmentfilters {
     pub blacklist: Option<Vec<Region>>,
-    blacklist_index: Option<BlacklistIndex>,
+    pub(crate) blacklist_index: Option<BlacklistIndex>,
     pub minmappingquality: u8,
     pub samflaginclude: u16,
     pub samflagexclude: u16,
@@ -121,7 +109,7 @@ impl Alignmentfilters {
         let _center = centerreads.unwrap_or(false);
 
         // Set the manipulate bool for a quick escape in case manipulation is not needed.
-        if _offset != (0, 0) || _mnase || _extend || _center {
+        if _offset != (0, 0) || _mnase || _extend {
             manipulate = true;
         }
 
@@ -236,20 +224,28 @@ impl Alignmentfilters {
                 } else {
                     self.maxfraglen
                 };
-                if rec.is_paired() {
-                    if rec.insert_size().abs() < self.minfraglen as i64
-                        || rec.insert_size().abs() > maxfraglen as i64
-                    {
-                        return true;
-                    }
+                let template = rec.insert_size().unsigned_abs();
+                let length = if rec.is_paired() && template > 0 {
+                    template
+                } else if rec.is_paired() {
+                    use rust_htslib::bam::record::Cigar;
+                    rec.cigar()
+                        .iter()
+                        .filter_map(|op| match *op {
+                            Cigar::Match(length)
+                            | Cigar::Del(length)
+                            | Cigar::Equal(length)
+                            | Cigar::Diff(length) => Some(u64::from(length)),
+                            _ => None,
+                        })
+                        .sum()
                 } else {
-                    let fragsize: u32 = rec
-                        .aligned_blocks()
-                        .map(|x| x[1] as u32 - x[0] as u32)
-                        .sum();
-                    if fragsize < self.minfraglen || fragsize > maxfraglen {
-                        return true;
-                    }
+                    rec.aligned_blocks()
+                        .map(|[start, end]| (end - start) as u64)
+                        .sum()
+                };
+                if length < u64::from(self.minfraglen) || length > u64::from(maxfraglen) {
+                    return true;
                 }
             }
             // filterrnastrand
@@ -301,7 +297,7 @@ impl Alignmentfilters {
             if rec.is_proper_pair() && !rec.is_reverse() && rinsertsize > 1 {
                 // Not sure why the insert size test is here, but note we always filter prior to manipulating.
                 let recpos: u32 = rec.pos() as u32;
-                let frag_start = recpos - 1 + rinsertsize / 2;
+                let frag_start = (recpos + rinsertsize / 2).saturating_sub(1);
 
                 // Even fragment length: the two central bases; odd: the central
                 // base and its two neighbours (three bases, as documented).
@@ -351,7 +347,9 @@ impl Alignmentfilters {
                     self.offset.1
                 };
 
-                if start < 0 || end < 0 || start >= blocklen || end > blocklen || start >= end {
+                let start = start.clamp(0, blocklen);
+                let end = end.clamp(0, blocklen);
+                if start >= end {
                     return None;
                 }
                 if rec.is_reverse() {
@@ -374,7 +372,7 @@ impl Alignmentfilters {
     }
 
     fn is_proper_pair_precise(&self, rec: &Record, max_paired_fragment_length: i64) -> bool {
-        if !rec.is_proper_pair() {
+        if !rec.is_proper_pair() || rec.is_mate_unmapped() || rec.insert_size() == 0 {
             return false;
         }
         if rec.tid() != rec.mtid() {
@@ -401,18 +399,8 @@ impl Alignmentfilters {
 
         if self.extendreads {
             let query_len: i64 = rec.seq_len_from_cigar(false) as i64;
-            let max_paired_fragment_length: i64 = if self.maxfraglen > 0 {
-                self.maxfraglen as i64
-            } else {
-                4 * self.extendreadslen as i64
-            };
-            let max_paired_fragment_length = if max_paired_fragment_length <= 0 {
-                1000
-            } else {
-                max_paired_fragment_length
-            };
 
-            if self.is_proper_pair_precise(rec, max_paired_fragment_length) {
+            if self.is_proper_pair_precise(rec, self.paired_extension_limit() as i64) {
                 if rec.is_reverse() {
                     let foo = (rec.mpos(), rec.reference_start());
                     if foo.0 < foo.1 {
@@ -459,7 +447,7 @@ impl Alignmentfilters {
 
     pub fn rec_extension(&self, rec: &Record) -> Vec<u32> {
         let read_len: i64 = rec.seq_len_from_cigar(false) as i64;
-        let is_pe = rec.is_proper_pair();
+        let is_pe = self.is_proper_pair_precise(rec, self.paired_extension_limit() as i64);
 
         if !self.extendreads_auto && (self.extendreadslen as i64) <= read_len {
             let mut blockvec: Vec<u32> = Vec::new();
@@ -500,19 +488,25 @@ impl Alignmentfilters {
         (fragment_start.max(0) as u32..fragment_end.max(0) as u32).collect()
     }
 
+    fn paired_extension_limit(&self) -> u32 {
+        if self.maxfraglen > 0 {
+            self.maxfraglen
+        } else {
+            self.extendreadslen.saturating_mul(4)
+        }
+    }
+
+    pub fn max_extension(&self) -> u32 {
+        self.paired_extension_limit().max(self.extendreadslen)
+    }
+
     pub fn rec_in_blacklist(&self, rec: &Record, chrom: &str) -> bool {
-        let pos = rec.pos() as u32;
-        let idx = self
-            .blacklist_index
-            .as_ref()
-            .expect("rec_in_blacklist called but no blacklist_index was set");
-        if idx.contains(chrom, pos) {
-            return true;
-        }
-        let end = rec.seq_len_from_cigar(false) as u32 + pos;
-        if idx.contains(chrom, end) {
-            return true;
-        }
-        false
+        self.blacklist_index.as_ref().is_some_and(|index| {
+            index.overlaps(
+                chrom,
+                rec.reference_start() as u32,
+                rec.reference_end() as u32,
+            )
+        })
     }
 }

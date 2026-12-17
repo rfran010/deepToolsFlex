@@ -481,3 +481,26 @@ def test_smart_region_legend_hides_shared_filename_scaffolding():
     labels = [policy.profile_line(label, index, classic_view=True)
               for index, label in enumerate(matrix.group_labels)]
     assert labels == ["Down", "Up"]
+
+
+@pytest.mark.parametrize(
+    "values, labels, expected",
+    [
+        ([1, 2, 10], [0, 0, 1], [8 / 9, 7 / 8, 0]),
+        ([10, 1, 2], [0, 1, 1], [0, 8 / 9, 7 / 8]),
+    ],
+)
+def test_silhouette_two_row_cluster_and_singleton(values, labels, expected):
+    values = np.asarray(values, dtype=float)
+    distances = np.abs(values[:, None] - values)
+    np.fill_diagonal(distances, np.nan)
+    scores = [heatmapper.computeSilhouetteScore(distances, index, np.asarray(labels)) for index in range(3)]
+    assert scores == pytest.approx(expected)
+
+
+def test_hierarchical_clustering_preserves_missing_matrix_data():
+    original = np.ma.masked_invalid([[1.0, np.nan], [2.0, 1.0], [10.0, 10.0]])
+    matrix = heatmapper._matrix(list(range(3)), original, [0, 3], [0, 2], ["regions"], ["sample"])
+    matrix.hmcluster(2, method="hierarchical")
+    for index, region in enumerate(matrix.regions):
+        np.testing.assert_array_equal(matrix.matrix[index].filled(np.nan), original[region].filled(np.nan))

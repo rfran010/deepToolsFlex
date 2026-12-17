@@ -1,15 +1,18 @@
 use crate::filtering::Alignmentfilters;
 use core::panic;
 use rust_htslib::bam::ext::BamRecordExtensions;
-use rust_htslib::bam::{IndexedReader, Read};
-use std::cmp::{max, min};
+use rust_htslib::bam::{IndexedReader, Read, Reader};
+use std::cmp::min;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use tempfile::{Builder, TempPath};
 
-pub fn parse_regions(region: &str, bam_ifile: Vec<&str>) -> (Vec<Region>, HashMap<String, u32>) {
+pub fn parse_regions(
+    region: &str,
+    bam_ifile: Vec<&str>,
+) -> Result<(Vec<Region>, HashMap<String, u32>), String> {
     // Takes a vector of regions, and a bam reference
     // returns a vector of regions, with all chromosomes and full lengths if original regions was empty
     // Else it validates the regions against the information from the bam header
@@ -96,66 +99,42 @@ pub fn parse_regions(region: &str, bam_ifile: Vec<&str>) -> (Vec<Region>, HashMa
             chromregions.push(_reg);
         }
     } else {
-        // chromsizes is already fully populated above.
-        // Either the region is just a chromosome, or it is a 'true region' i.e. chr:start:end
-        // first test if the region is a chromosome alone
-        let parts = region.split(":").collect::<Vec<&str>>();
-        if parts.len() == 1 {
-            let chromname = parts[0].to_string();
-            // Check if chromname is in validchroms
-            assert!(
-                validchroms.contains(&chromname),
-                "Supplied chromosome {} is not found.",
-                chromname
-            );
-            let chromlen = chromsizes.get(&chromname).unwrap_or_else(|| {
-                panic!("Chromosome '{}' not found in chromsizes map", chromname)
-            });
-            let _reg = Region {
-                chrom: chromname.to_string(),
-                start: Revalue::U(0),
-                end: Revalue::U(*chromlen),
-                score: String::from("."),
-                strand: String::from("."),
-                name: format!("{}:{}-{}", chromname, 0, chromlen),
-                regionlength: *chromlen,
-            };
-            chromregions.push(_reg);
-        } else {
-            // We have a region, split it into chrom, start, end
-            let chromname = parts[0].to_string();
-            let start = parts[1]
-                .parse::<u32>()
-                .expect("Error reading supplied start position.");
-            let end = parts[2]
-                .parse::<u32>()
-                .expect("Error reading supplied end position.");
-            // Check if chromname is in validchroms
-            assert!(
-                validchroms.contains(&chromname),
-                "Supplied chromosome {} is not found.",
-                chromname
-            );
-            let chromlen = chromsizes.get(&chromname).unwrap_or_else(|| {
-                panic!("Chromosome '{}' not found in chromsizes map", chromname)
-            });
-            assert!(
-                end <= *chromlen,
-                "Suplied region end goes beyond chromosome boundary. {} > {}",
-                end,
-                chromlen
-            );
-            let _reg = Region {
-                chrom: chromname.to_string(),
-                start: Revalue::U(start),
-                end: Revalue::U(end),
-                score: String::from("."),
-                strand: String::from("."),
-                name: format!("{}:{}-{}", chromname, start, end),
-                regionlength: end - start,
-            };
-            chromregions.push(_reg);
+        let fields: Vec<_> = region.split(':').collect();
+        let chrom = fields[0];
+        let length = *chromsizes
+            .get(chrom)
+            .ok_or_else(|| format!("Chromosome '{chrom}' is absent from the BAM reference"))?;
+        let (start, end) = match fields.as_slice() {
+            [_] => (0, length),
+            [_, start, end] => {
+                let start = start
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid start in --region '{region}'"))?;
+                let end = end
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid end in --region '{region}'"))?;
+                (start, end.min(length))
+            }
+            _ => {
+                return Err(format!(
+                    "Invalid --region '{region}'. Use CHROM or CHROM:START:END."
+                ));
+            }
+        };
+        if start >= end {
+            return Err(format!(
+                "--region '{region}' does not contain bases within chromosome '{chrom}'"
+            ));
         }
+        chromregions.push(Region {
+            chrom: chrom.to_string(),
+            start: Revalue::U(start),
+            end: Revalue::U(end),
+            score: ".".to_string(),
+            strand: ".".to_string(),
+            name: format!("{chrom}:{start}-{end}"),
+            regionlength: end - start,
+        });
     }
     // Sort regions to make our live easier down the line (and to have valid bigwigs written.)
     // Sort Vec of Regions per chromosome, and then by start.
@@ -164,7 +143,31 @@ pub fn parse_regions(region: &str, bam_ifile: Vec<&str>) -> (Vec<Region>, HashMa
             .cmp(&b.chrom)
             .then(a.get_startu().cmp(&b.get_startu()))
     });
-    return (chromregions, chromsizes);
+    Ok((chromregions, chromsizes))
+}
+
+/// Compute complete genome-aligned bins for a requested coverage interval.
+pub fn align_region_bins(
+    region: &mut Region,
+    binsize: u32,
+    chromosome_length: u32,
+    smooth_length: u32,
+) -> std::ops::Range<u32> {
+    let requested = region.get_startu()..region.get_endu();
+    let tiles = smooth_length / binsize;
+    let left_pad = (tiles / 2).saturating_mul(binsize);
+    let right_pad = tiles.div_ceil(2).saturating_sub(1).saturating_mul(binsize);
+    let start = (requested.start - requested.start % binsize).saturating_sub(left_pad);
+    let end = requested
+        .end
+        .div_ceil(binsize)
+        .saturating_mul(binsize)
+        .saturating_add(right_pad)
+        .min(chromosome_length);
+    region.start = Revalue::U(start);
+    region.end = Revalue::U(end);
+    region.regionlength = end - start;
+    requested
 }
 
 pub fn filter_regions_by_supregion(regions: Vec<Region>, supregion: &str) -> Vec<Region> {
@@ -199,6 +202,80 @@ pub fn filter_regions_by_supregion(regions: Vec<Region>, supregion: &str) -> Vec
         .collect()
 }
 
+/// Count each eligible alignment once across the entire input for normalization.
+pub fn bam_normalization_stats(
+    path: &str,
+    ignore_chromosomes: &[String],
+    filters: &Alignmentfilters,
+) -> Result<(u32, Vec<u32>), String> {
+    let mut bam = Reader::from_path(path)
+        .map_err(|error| format!("Failed to open BAM '{path}' for normalization: {error}"))?;
+    let header = bam.header().clone();
+    let chromosomes: Vec<_> = header
+        .target_names()
+        .into_iter()
+        .map(|name| String::from_utf8_lossy(name))
+        .collect();
+    let mut mapped = 0u32;
+    let mut lengths = Vec::new();
+    for record in bam.records() {
+        let record = record
+            .map_err(|error| format!("Failed to read BAM '{path}' for normalization: {error}"))?;
+        if record.is_unmapped() {
+            continue;
+        }
+        let chrom = &chromosomes[record.tid() as usize];
+        if ignore_chromosomes
+            .iter()
+            .any(|excluded| excluded == chrom.as_ref())
+            || filters.filter_record(&record, chrom)
+        {
+            continue;
+        }
+        mapped = mapped
+            .checked_add(1)
+            .ok_or("Too many mapped reads for the normalization counter")?;
+        let length = record.seq_len_from_cigar(false) as u32;
+        if length > 0 {
+            lengths.push(length);
+        }
+    }
+    Ok((mapped, lengths))
+}
+
+/// Sum full-input bin counts without writing intermediate coverage.
+#[cfg(feature = "python")]
+pub fn full_binned_total(
+    path: &str,
+    blocks: &[Vec<Region>],
+    binsize: u32,
+    paired: bool,
+    ignore_chromosomes: &Vec<String>,
+    filters: &Alignmentfilters,
+) -> u64 {
+    use rayon::prelude::*;
+    blocks
+        .par_iter()
+        .map(|regions| {
+            bam_pileup(
+                path,
+                regions,
+                &binsize,
+                &binsize,
+                &paired,
+                ignore_chromosomes,
+                filters,
+                false,
+                false,
+                false,
+                0,
+                true,
+            )
+            .5
+        })
+        .sum()
+}
+
 /// Main workhorse for bamCoverage and bamCompare
 /// Calculates coverage either per bp (bs = 1) or over bins (bs > 1)
 #[allow(unused_assignments)]
@@ -216,12 +293,14 @@ pub fn bam_pileup<'a>(
     gene_mode: bool, // Gene mode (BED / GTF) or not (bins)
     gather_lengths: bool, // Wether or not to collect frag/read lengths (blows up memory for big bam files in MBS, for example).
     smoothlength: u32,    // Distance in bp for center-weighted smoothing; 0 = no smoothing
+    total_only: bool,
 ) -> (
     Vec<TempPath>, // temp bedgraph file.
     u32,           // mapped reads
     u32,           // unmapped reads
     Vec<u32>,      // read lengths
     Vec<u32>,      // fragment lengths
+    u64,           // sum of eligible binned counts before smoothing
 ) {
     let mut bs = *provbs;
     let mut binsize = &bs;
@@ -229,6 +308,7 @@ pub fn bam_pileup<'a>(
     const FREAD: u16 = 0x40;
 
     // init variables for mapping statistics and lengths
+    let mut binned_total = 0u64;
     let mut mapped_reads: u32 = 0;
     let mut unmapped_reads: u32 = 0;
     let mut readlens: Vec<u32> = Vec::new();
@@ -270,10 +350,14 @@ pub fn bam_pileup<'a>(
                 regstruct.get_endu(),
             );
         }
-        if gene_mode && filters.manipulate {
-            let pad = filters.extendreadslen.max(1);
+        if filters.extendreads || filters.mnase {
+            let pad = if filters.mnase {
+                filters.maxfraglen
+            } else {
+                filters.max_extension()
+            };
             let fetch_start = region.1.saturating_sub(pad);
-            let fetch_end = region.2 + pad;
+            let fetch_end = region.2.saturating_add(pad);
             bam.fetch((region.0.as_str(), fetch_start, fetch_end))
                 .expect(&format!("Error fetching region: {:?}", region));
         } else {
@@ -314,6 +398,13 @@ pub fn bam_pileup<'a>(
                                 }
                             }
                         }
+                        if !filters.manipulate
+                            && !record
+                                .aligned_blocks()
+                                .any(|[a, b]| a < i64::from(end) && b > i64::from(start))
+                        {
+                            continue;
+                        }
                         if filters.manipulate {
                             let manipulated_blockpos = filters.manipulate_record(&record);
                             let overlaps = manipulated_blockpos
@@ -347,60 +438,40 @@ pub fn bam_pileup<'a>(
                         .zip(ends.iter())
                         .map(|(&s, &e)| (s, e))
                         .collect();
-                    for exon in exons {
-                        if filters.manipulate {
-                            let pad = filters.extendreadslen.max(1);
-                            let fetch_start = exon.0.saturating_sub(pad);
-                            let fetch_end = exon.1 + pad;
-                            bam.fetch((regstruct.chrom.as_str(), fetch_start, fetch_end))
-                                .expect(&format!(
-                                    "Error fetching region: {}:{},{}",
-                                    regstruct.chrom, exon.0, exon.1
-                                ));
-                        } else {
-                            bam.fetch((regstruct.chrom.as_str(), exon.0, exon.1))
-                                .expect(&format!(
-                                    "Error fetching region: {}:{},{}",
-                                    regstruct.chrom, exon.0, exon.1
-                                ));
+                    for record in bam.records() {
+                        let record = record.expect("Error parsing record.");
+                        if filters.filter_record(&record, &region.0) {
+                            continue;
                         }
-                        for record in bam.records() {
-                            let mut record = record.expect("Error parsing record.");
-                            if filters.filter_record(&record, region.0.as_str()) {
-                                continue;
-                            }
-                            if !ignorechr.contains(&region.0) {
-                                if record.is_unmapped() {
-                                    unmapped_reads += 1;
-                                } else {
-                                    mapped_reads += 1;
-                                    if *ispe {
-                                        if record.is_paired()
-                                            && record.is_proper_pair()
-                                            && (record.flags() & FREAD != 0)
-                                        {
-                                            if gather_lengths {
-                                                fraglens.push(record.insert_size().abs() as u32);
-                                            }
-                                        }
-                                    }
-                                    if gather_lengths {
-                                        readlens.push(record.seq_len() as u32);
-                                    }
+                        let overlaps = if filters.manipulate {
+                            filters.manipulate_record(&record).is_some_and(|positions| {
+                                positions
+                                    .iter()
+                                    .any(|&pos| exons.iter().any(|&(s, e)| s <= pos && pos < e))
+                            })
+                        } else {
+                            record.aligned_blocks().any(|[a, b]| {
+                                exons
+                                    .iter()
+                                    .any(|&(s, e)| a < i64::from(e) && b > i64::from(s))
+                            })
+                        };
+                        if !overlaps {
+                            continue;
+                        }
+                        counts[0] += 1;
+                        if !ignorechr.contains(&region.0) {
+                            mapped_reads += 1;
+                            if gather_lengths {
+                                let length = record.seq_len_from_cigar(false) as u32;
+                                if length > 0 {
+                                    readlens.push(length);
+                                }
+                                if *ispe && record.is_proper_pair() && (record.flags() & FREAD != 0)
+                                {
+                                    fraglens.push(record.insert_size().unsigned_abs() as u32);
                                 }
                             }
-                            if filters.manipulate {
-                                let manipulated_blockpos = filters.manipulate_record(&record);
-                                let overlaps = manipulated_blockpos
-                                    .map(|positions| {
-                                        positions.iter().any(|&x| x >= exon.0 && x < exon.1)
-                                    })
-                                    .unwrap_or(false);
-                                if !overlaps {
-                                    continue;
-                                }
-                            }
-                            counts[0] += 1;
                         }
                     }
                 }
@@ -426,7 +497,10 @@ pub fn bam_pileup<'a>(
             let mut bin_indices: Vec<usize> = Vec::with_capacity(512);
 
             let bin_index_for = |pos: u32| -> Option<usize> {
-                let offset = pos - region.1;
+                if pos >= region.2 {
+                    return None;
+                }
+                let offset = pos.checked_sub(region.1)?;
                 let ix = offset / step;
                 if offset - ix * step < *binsize {
                     Some(ix as usize)
@@ -440,6 +514,19 @@ pub fn bam_pileup<'a>(
 
                 if filters.filter_record(&record, region.0.as_str()) {
                     continue;
+                }
+                if gather_lengths
+                    && !ignorechr.contains(&region.0)
+                    && (i64::from(region.1)..i64::from(region.2)).contains(&record.pos())
+                {
+                    mapped_reads += 1;
+                    let length = record.seq_len_from_cigar(false) as u32;
+                    if length > 0 {
+                        readlens.push(length);
+                    }
+                    if *ispe && record.is_proper_pair() && (record.flags() & FREAD != 0) {
+                        fraglens.push(record.insert_size().unsigned_abs() as u32);
+                    }
                 }
                 bin_indices.clear();
 
@@ -457,20 +544,14 @@ pub fn bam_pileup<'a>(
                         }
                     }
                 } else {
-                    for x in record.aligned_blocks() {
-                        if (x[1] as u32) >= region.1
-                            && (x[1] as u32) <= region.2
-                            && (x[0] as u32) >= region.1
-                            && (x[0] as u32) <= region.2
-                        {
-                            for pos in x[0] as u32..x[1] as u32 {
-                                if let Some(ix) = bin_index_for(pos) {
-                                    if ix < counts.len() {
-                                        bin_indices.push(ix);
-                                    }
-                                }
-                            }
-                        }
+                    for [start, end] in record.aligned_blocks() {
+                        let start = (start as u32).max(region.1);
+                        let end = (end as u32).min(region.2);
+                        bin_indices.extend(
+                            (start..end)
+                                .filter_map(bin_index_for)
+                                .filter(|&ix| ix < counts.len()),
+                        );
                     }
                 }
 
@@ -486,45 +567,64 @@ pub fn bam_pileup<'a>(
                         counts[ix] += 1;
                     }
                 }
-
-                if !ignorechr.contains(&region.0) && gather_lengths {
-                    if record.is_unmapped() {
-                        unmapped_reads += 1;
-                    } else {
-                        mapped_reads += 1;
-                        if *ispe {
-                            if record.is_paired()
-                                && record.is_proper_pair()
-                                && (record.flags() & FREAD != 0)
-                            {
-                                fraglens.push(record.insert_size().abs() as u32);
-                            }
-                        }
-                        readlens.push(record.seq_len() as u32);
-                    }
-                }
             }
         }
 
-        // Convert integer counts to f32, then apply smoothing if requested
-        let fcounts: Vec<f32> = counts.into_iter().map(|c| c as f32).collect();
-        let smoothed = if smoothlength > 0 && fcounts.len() > 1 {
+        let blacklist = filters.blacklist_index.as_ref();
+        let masked = |index: usize| {
+            blacklist.is_some_and(|blacklist| {
+                if gene_mode {
+                    match (&regstruct.start, &regstruct.end) {
+                        (Revalue::V(starts), Revalue::V(ends)) => starts
+                            .iter()
+                            .zip(ends)
+                            .all(|(&start, &end)| blacklist.covers(&region.0, start, end)),
+                        _ => blacklist.covers(&region.0, region.1, region.2),
+                    }
+                } else {
+                    let start = region.1 + index as u32 * *binstep;
+                    let end = start.saturating_add(*binsize).min(region.2);
+                    blacklist.overlaps(&region.0, start, end)
+                }
+            })
+        };
+        let normalize_chrom = !gene_mode && !ignorechr.contains(&region.0);
+        let fcounts: Vec<f32> = counts
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, count)| {
+                let masked = masked(index);
+                if normalize_chrom && !masked {
+                    binned_total += u64::from(count);
+                }
+                if total_only {
+                    None
+                } else {
+                    Some(if masked { f32::NAN } else { count as f32 })
+                }
+            })
+            .collect();
+        if total_only {
+            continue;
+        }
+        let smoothed = if smoothlength / *binsize >= 2 && fcounts.len() > 1 {
             let n = fcounts.len();
             let smooth_tiles = (smoothlength / *binsize).max(1) as usize;
             let mut out = Vec::<f32>::with_capacity(n);
-            let (tiles_left, tiles_right) = if smooth_tiles == 1 {
-                (0, 0)
-            } else {
-                let side = (smooth_tiles - 1) as f64 / 2.0f64;
-                let left = side.ceil() as usize;
-                let right = side.floor() as usize + 1;
-                (left, right)
-            };
+            let tiles_left = smooth_tiles / 2;
+            let tiles_right = smooth_tiles.div_ceil(2);
             for i in 0..n {
                 let s = i.saturating_sub(tiles_left);
                 let e = min(i + tiles_right, n);
-                let sum: f32 = fcounts[s..e].iter().sum();
-                out.push(sum / (e - s) as f32);
+                if fcounts[i].is_nan() {
+                    out.push(f32::NAN);
+                    continue;
+                }
+                let (sum, count) = fcounts[s..e]
+                    .iter()
+                    .filter(|value| value.is_finite())
+                    .fold((0.0, 0), |(sum, count), entry| (sum + entry, count + 1));
+                out.push(sum / count as f32);
             }
             out
         } else {
@@ -562,7 +662,7 @@ pub fn bam_pileup<'a>(
                     bin = (ix + 1) as u32; // offset of 1 due to skip(1)
                     start = (bin * (*binstep)) + region.1;
                     end = min(start + binsize, region.2);
-                    if count != lcov {
+                    if count != lcov && !(count.is_nan() && lcov.is_nan()) {
                         push_line(&region.0, lstart, lend, lcov);
                         lstart = lend;
                         lcov = count;
@@ -602,7 +702,14 @@ pub fn bam_pileup<'a>(
     let bgpath = bg.into_temp_path();
     let tmpvec = vec![bgpath];
 
-    return (tmpvec, mapped_reads, unmapped_reads, readlens, fraglens);
+    return (
+        tmpvec,
+        mapped_reads,
+        unmapped_reads,
+        readlens,
+        fraglens,
+        binned_total,
+    );
 }
 
 #[derive(Clone, Debug)]
@@ -792,7 +899,19 @@ impl Region {
         match self.strand.as_str() {
             "+" | "." => {
                 match (&self.start, &self.end) {
-                    (Revalue::U(_start), Revalue::U(end)) => {
+                    (Revalue::U(start), Revalue::U(end)) => {
+                        let mask = scale_regions.nan_after_end;
+                        let reference = scale_regions.referencepoint.as_str();
+                        let lower_bound = if mask && matches!(reference, "TES" | "center") {
+                            *start
+                        } else {
+                            0
+                        };
+                        let upper_bound = if mask && matches!(reference, "TSS" | "center") {
+                            chromend.min(*end)
+                        } else {
+                            chromend
+                        };
                         let mut leftbins: Vec<Bin> = Vec::new();
                         let mut rightbins: Vec<Bin> = Vec::new();
 
@@ -801,59 +920,19 @@ impl Region {
                         for binix in
                             (absstart..anchorstart as i64).step_by(scale_regions.binsize as usize)
                         {
-                            if binix + scale_regions.binsize as i64 <= 0 {
-                                // Entirely upstream of chromosome start -> invalid
-                                leftbins.push(Bin::Conbin(0, 0));
-                            } else if binix < 0 && binix + scale_regions.binsize as i64 > 0 {
-                                // starting point is negative, but bin end is positive, keep valid but truncate
-                                let end =
-                                    min((binix + scale_regions.binsize as i64) as u32, chromend);
-                                let start = max(binix, 0) as u32;
-                                let pad = scale_regions.binsize - (end - start);
-                                leftbins.push(Bin::PaddedConbin(start, end, pad));
-                            } else if binix >= 0 && binix as u32 > chromend {
-                                // Entirely downstream of chromosome end -> invalid
-                                leftbins.push(Bin::Conbin(0, 0));
-                            } else if (binix + scale_regions.binsize as i64) as u32 > chromend {
-                                // bin is partially downstream of chromosome end -> keep valid but truncate
-                                let end =
-                                    min((binix + scale_regions.binsize as i64) as u32, chromend);
-                                let start = max(binix, 0) as u32;
-                                let pad = scale_regions.binsize - (end - start);
-                                leftbins.push(Bin::PaddedConbin(start, end, pad));
-                            } else {
-                                // bin is valid -> keep as is
-                                let start = max(binix, 0) as u32;
-                                leftbins.push(Bin::Conbin(
-                                    start,
-                                    (binix as u32) + scale_regions.binsize,
-                                ));
-                            }
+                            let start = binix.max(i64::from(lower_bound));
+                            let end = (binix + i64::from(scale_regions.binsize))
+                                .min(i64::from(upper_bound));
+                            leftbins.push(clipped_bin(start, end, scale_regions.binsize));
                         }
 
                         for binix in
                             (anchorstop as i64..absstop).step_by(scale_regions.binsize as usize)
                         {
-                            let upper_bound: u32 = if scale_regions.nan_after_end {
-                                min(chromend, *end)
-                            } else {
-                                chromend
-                            };
-
-                            if binix < 0 || binix as u32 >= upper_bound {
-                                // entire bin at or past the valid region -> fully invalid
-                                rightbins.push(Bin::Conbin(0, 0));
-                            } else if (binix as u32 + scale_regions.binsize) > upper_bound {
-                                // bin straddles the valid boundary -> keep only the valid portion
-                                let pad = scale_regions.binsize - (upper_bound - binix as u32);
-                                rightbins.push(Bin::PaddedConbin(binix as u32, upper_bound, pad));
-                            } else {
-                                // fully within bounds
-                                rightbins.push(Bin::Conbin(
-                                    binix as u32,
-                                    binix as u32 + scale_regions.binsize,
-                                ));
-                            }
+                            let start = binix.max(i64::from(lower_bound));
+                            let end = (binix + i64::from(scale_regions.binsize))
+                                .min(i64::from(upper_bound));
+                            rightbins.push(clipped_bin(start, end, scale_regions.binsize));
                         }
 
                         for bin in leftbins.into_iter() {
@@ -889,7 +968,11 @@ impl Region {
                                     lastanchor,
                                     scale_regions.binsize,
                                     chromend,
-                                    scale_regions.nan_after_end,
+                                    scale_regions.nan_after_end
+                                        && matches!(
+                                            scale_regions.referencepoint.as_str(),
+                                            "TSS" | "center"
+                                        ),
                                     true,
                                 );
                                 rightbins.push(bin);
@@ -912,7 +995,11 @@ impl Region {
                                     lastanchor,
                                     scale_regions.binsize,
                                     chromend,
-                                    scale_regions.nan_after_end,
+                                    scale_regions.nan_after_end
+                                        && matches!(
+                                            scale_regions.referencepoint.as_str(),
+                                            "TES" | "center"
+                                        ),
                                     false,
                                 );
                                 leftbins.push(bin);
@@ -943,7 +1030,19 @@ impl Region {
             }
             "-" => {
                 match (&self.start, &self.end) {
-                    (Revalue::U(start), Revalue::U(_end)) => {
+                    (Revalue::U(start), Revalue::U(end)) => {
+                        let mask = scale_regions.nan_after_end;
+                        let reference = scale_regions.referencepoint.as_str();
+                        let lower_bound = if mask && matches!(reference, "TSS" | "center") {
+                            *start
+                        } else {
+                            0
+                        };
+                        let upper_bound = if mask && matches!(reference, "TES" | "center") {
+                            chromend.min(*end)
+                        } else {
+                            chromend
+                        };
                         let mut leftbins: Vec<Bin> = Vec::new();
                         let mut rightbins: Vec<Bin> = Vec::new();
 
@@ -954,46 +1053,19 @@ impl Region {
                             .step_by(scale_regions.binsize as usize)
                             .collect();
                         for binix in steps.into_iter().rev() {
-                            if binix < 0 || binix as u32 > chromend {
-                                // entire bin off the chromosome -> invalid
-                                rightbins.push(Bin::Conbin(0, 0));
-                            } else if (binix + scale_regions.binsize as i64) as u32 > chromend {
-                                // bin straddles chromend -> truncate
-                                let end = min(binix as u32 + scale_regions.binsize, chromend);
-                                let pad = scale_regions.binsize - (end - binix as u32);
-                                rightbins.push(Bin::PaddedConbin(binix as u32, end, pad));
-                            } else {
-                                rightbins.push(Bin::Conbin(
-                                    binix as u32,
-                                    binix as u32 + scale_regions.binsize,
-                                ));
-                            }
+                            let start = binix.max(i64::from(lower_bound));
+                            let end = (binix + i64::from(scale_regions.binsize))
+                                .min(i64::from(upper_bound));
+                            rightbins.push(clipped_bin(start, end, scale_regions.binsize));
                         }
                         let steps: Vec<_> = (absstop..anchorstart as i64)
                             .step_by(scale_regions.binsize as usize)
                             .collect();
                         for binix in steps.into_iter().rev() {
-                            let lower_bound: i64 = if scale_regions.nan_after_end {
-                                max(*start as i64, 0)
-                            } else {
-                                0
-                            };
-
-                            if binix + scale_regions.binsize as i64 <= lower_bound {
-                                // entire bin below the valid range -> invalid
-                                leftbins.push(Bin::Conbin(0, 0));
-                            } else if binix < lower_bound {
-                                // bin straddles the lower boundary -> keep only the valid portion
-                                let end = (binix + scale_regions.binsize as i64) as u32;
-                                let pad = scale_regions.binsize - (end - lower_bound as u32);
-                                leftbins.push(Bin::PaddedConbin(lower_bound as u32, end, pad));
-                            } else {
-                                // fully within bounds
-                                leftbins.push(Bin::Conbin(
-                                    binix as u32,
-                                    (binix + scale_regions.binsize as i64) as u32,
-                                ));
-                            }
+                            let start = binix.max(i64::from(lower_bound));
+                            let end = (binix + i64::from(scale_regions.binsize))
+                                .min(i64::from(upper_bound));
+                            leftbins.push(clipped_bin(start, end, scale_regions.binsize));
                         }
 
                         for bin in rightbins.into_iter() {
@@ -1030,7 +1102,11 @@ impl Region {
                                     lastanchor,
                                     scale_regions.binsize,
                                     chromend,
-                                    scale_regions.nan_after_end,
+                                    scale_regions.nan_after_end
+                                        && matches!(
+                                            scale_regions.referencepoint.as_str(),
+                                            "TES" | "center"
+                                        ),
                                     true,
                                 );
                                 rightbins.push(bin);
@@ -1052,7 +1128,11 @@ impl Region {
                                     lastanchor,
                                     scale_regions.binsize,
                                     chromend,
-                                    scale_regions.nan_after_end,
+                                    scale_regions.nan_after_end
+                                        && matches!(
+                                            scale_regions.referencepoint.as_str(),
+                                            "TSS" | "center"
+                                        ),
                                     false,
                                 );
                                 leftbins.push(bin);
@@ -1415,6 +1495,16 @@ impl Region {
     }
 }
 
+fn clipped_bin(start: i64, end: i64, width: u32) -> Bin {
+    if end <= start {
+        Bin::Conbin(0, 0)
+    } else if end - start == i64::from(width) {
+        Bin::Conbin(start as u32, end as u32)
+    } else {
+        Bin::PaddedConbin(start as u32, end as u32, width - (end - start) as u32)
+    }
+}
+
 fn refpoint_exonwalker(
     exons: &Vec<(u32, u32)>,
     anchor: u32,
@@ -1429,6 +1519,7 @@ fn refpoint_exonwalker(
     for (ix, exon) in exons.iter().enumerate() {
         if anchor >= exon.0 && anchor <= exon.1 {
             anchorix = Some(ix);
+            break;
         }
     }
     if forward {
@@ -1722,7 +1813,7 @@ fn exon_relative_bin(body_exons: &Vec<(u32, u32)>, rel_start: u32, rel_end: u32)
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct Scalingregions {
     pub upstream: u32,
@@ -1737,8 +1828,8 @@ pub struct Scalingregions {
     pub scale: f32,
     pub nan_after_end: bool,
     pub skipzero: bool,
-    pub minthresh: f32,
-    pub maxthresh: f32,
+    pub minthresh: Option<f32>,
+    pub maxthresh: Option<f32>,
     pub referencepoint: String,
     pub mode: String,
     pub bwfiles: usize,
