@@ -4,6 +4,7 @@ import csv
 import os
 import sys
 import warnings
+from collections import Counter, defaultdict, deque
 from importlib.metadata import version
 from itertools import chain
 
@@ -656,22 +657,18 @@ def cbindMatrices(hm, args):
     hm.matrix.sample_boundaries = hm.parameters['sample_boundaries']
 
 
-def loadBED(firstline, fp, fname, labelColumn, labels, regions, defaultGroup):
+def loadBED(firstline, fp, fname, labelColumn, groups, named_groups, defaultGroup):
     """Read names and coordinates in BED order, including inline group separators."""
     local_regions = []
     file_label = defaultGroup or os.path.splitext(os.path.basename(fname))[0]
-
-    def add_group(label, rows):
-        label = dti.findRandomLabel(labels, label)
-        labels[label] = len(regions)
-        regions.append(rows)
 
     for line in chain((firstline,), fp):
         if isinstance(line, bytes):
             line = line.decode()
         if line.startswith("#"):
             if labelColumn is None and local_regions:
-                add_group(line[1:].strip() or file_label, local_regions)
+                label = line[1:].strip() or file_label
+                groups.append((label, label, local_regions))
                 local_regions = []
             continue
         if not line.strip() or line.startswith(("track ", "browser ")):
@@ -679,10 +676,10 @@ def loadBED(firstline, fp, fname, labelColumn, labels, regions, defaultGroup):
         cols = line.rstrip("\r\n").split("\t")
         if labelColumn is not None:
             label = cols.pop(labelColumn)
-            if label not in labels:
-                labels[label] = len(regions)
-                regions.append([])
-            local_regions = regions[labels[label]]
+            if label not in named_groups:
+                named_groups[label] = []
+                groups.append((label, label, named_groups[label]))
+            local_regions = named_groups[label]
         if len(cols) < 3:
             continue
         chrom, start, end = cols[:3]
@@ -693,59 +690,38 @@ def loadBED(firstline, fp, fname, labelColumn, labels, regions, defaultGroup):
         local_regions.append((name, (chrom, start, end)))
 
     if labelColumn is None and local_regions:
-        add_group(file_label, local_regions)
+        groups.append((file_label, file_label, local_regions))
 
 
-def loadGTFtranscript(cols, label, defaultGroup, transcript_id_designator):
-    s = next(csv.reader([cols[8]], delimiter=' '))
-    if "deepTools_group" in s and s[-1] != "deepTools_group":
-        label = s[s.index("deepTools_group") + 1].rstrip(";")
-    elif defaultGroup is not None:
-        label = defaultGroup
+def loadGTF(firstline, fp, fname, groups, named_groups, transcriptID, transcript_id_designator, defaultGroup):
+    """Read transcript names in file order and preserve explicit deepTools groups."""
+    basename = os.path.basename(fname)
+    file_label = defaultGroup or os.path.splitext(basename)[0]
+    file_rows = {}
+    for line in chain((firstline,), fp):
+        if isinstance(line, bytes):
+            line = line.decode()
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.strip().split("\t")
+        if len(cols) < 9 or cols[2].lower() != transcriptID.lower():
+            continue
 
-    if transcript_id_designator not in s or s[-1] == transcript_id_designator:
-        sys.stderr.write("Warning: {} is malformed!\n".format("\t".join(cols)))
-        return None, None
-
-    name = s[s.index(transcript_id_designator) + 1].rstrip(";")
-    return label, name
-
-
-def loadGTF(firstline, fp, fname, labels, regions, transcriptID, transcript_id_designator, defaultGroup):
-    """
-    Like loadBED, but for a GTF file
-
-    This is largely a copy of what's in deeptoolsintervals
-    """
-    file_label = dti.findRandomLabel(labels, os.path.basename(fname))
-
-    # handle the first line
-    cols = firstline.split("\t")
-    if cols[2].lower() == transcriptID.lower():
-        label, name = loadGTFtranscript(cols, file_label, defaultGroup, transcript_id_designator)
-        if label is not None:
-            if label not in labels:
-                labels[label] = len(labels)
-                regions.append({})
-            labelIdx = labels[label]
-            regions[labelIdx][name] = len(regions[labelIdx])
-
-    for line in fp:
-        if not isinstance(line, str):
-            line = line.decode('ascii')
-        if not line.startswith('#'):
-            cols = line.strip().split('\t')
-            if len(cols) == 0:
-                continue
-            if cols[2].lower() == transcriptID:
-                label, name = loadGTFtranscript(cols, file_label, defaultGroup, transcript_id_designator)
-                if label is None:
-                    continue
-                if label not in labels:
-                    labels[label] = len(labels)
-                    regions.append({})
-                labelIdx = labels[label]
-                regions[labelIdx][name] = len(regions[labelIdx])
+        attributes = next(csv.reader([cols[8]], delimiter=" "))
+        if transcript_id_designator not in attributes[:-1]:
+            sys.stderr.write(f"Warning: {line.strip()} is malformed!\n")
+            continue
+        name = attributes[attributes.index(transcript_id_designator) + 1].rstrip(";")
+        if "deepTools_group" in attributes[:-1]:
+            label = attributes[attributes.index("deepTools_group") + 1].rstrip(";")
+            if label not in named_groups:
+                named_groups[label] = {}
+                groups.append((label, label, named_groups[label]))
+            named_groups[label][name] = None
+        else:
+            if not file_rows:
+                groups.append((file_label, defaultGroup or basename, file_rows))
+            file_rows[name] = None
 
 
 def sortMatrix(hm, regionsFileName, transcriptID, transcript_id_designator, verbose=True):
@@ -753,8 +729,8 @@ def sortMatrix(hm, regionsFileName, transcriptID, transcript_id_designator, verb
     Iterate through the files noted by regionsFileName and sort hm accordingly
     """
 
-    labels = {}
-    regions = []
+    requested_groups = []
+    named_groups = {}
     matrix_groups = hm.parameters["group_labels"]
     defaultGroup = matrix_groups[0] if len(regionsFileName) == len(matrix_groups) == 1 else None
     for fname in regionsFileName:
@@ -778,30 +754,44 @@ def sortMatrix(hm, regionsFileName, transcriptID, transcript_id_designator, verb
         if len(cols) - subtract < 3:
             raise RuntimeError(f'{fname} does not seem to be a recognized file type!')
         elif len(cols) - subtract <= 6:
-            loadBED(line, fp, fname, labelColumn, labels, regions, defaultGroup)
+            loadBED(line, fp, fname, labelColumn, requested_groups, named_groups, defaultGroup)
         elif len(cols) and dti.seemsLikeGTF(cols):
-            loadGTF(line, fp, fname, labels, regions, transcriptID, transcript_id_designator, defaultGroup)
+            loadGTF(line, fp, fname, requested_groups, named_groups, transcriptID, transcript_id_designator, defaultGroup)
         else:
-            loadBED(line, fp, fname, labelColumn, labels, regions, defaultGroup)
+            loadBED(line, fp, fname, labelColumn, requested_groups, named_groups, defaultGroup)
         fp.close()
 
-    # Do some sanity checking on the group labels and region names within them
-    s1 = set(hm.parameters['group_labels'])
-    if verbose:
-        for e in labels:
-            if e not in s1:
-                sys.exit(f"The computeMatrix output is missing the '{e}' region group. It has {s1} but the specified regions have {labels.keys()}.\n")
+    # Display labels can repeat. Consume matching group indices in matrix order.
+    matrix_indices = defaultdict(deque)
+    for index, label in enumerate(matrix_groups):
+        matrix_indices[label].append(index)
 
-    # Use real matrix indices and retain duplicate names/coordinates in matrix order.
+    requested_labels = Counter(label for label, _, _ in requested_groups)
+    legacy_labels = []
+    seen_legacy_labels = set()
+    for _, legacy_name, _ in requested_groups:
+        legacy_label = dti.findRandomLabel(seen_legacy_labels, legacy_name)
+        seen_legacy_labels.add(legacy_label)
+        legacy_labels.append(legacy_label)
+    # Resolve a complete legacy naming scheme together so a generated suffix
+    # cannot claim another requested group's literal label by mistake.
+    matrix_label_counts = Counter(matrix_groups)
+    use_legacy = bool(requested_labels - matrix_label_counts) and not (Counter(legacy_labels) - matrix_label_counts)
+
     order = []
     boundaries = [0]
-    group_labels = list(labels)
-    for label in group_labels:
-        if label not in matrix_groups:
+    group_labels = []
+    for (label, _, requested), legacy_label in zip(requested_groups, legacy_labels):
+        match_label = legacy_label if use_legacy else label
+        if matrix_indices[match_label]:
+            group_index = matrix_indices[match_label].popleft()
+        elif legacy_label not in requested_labels and matrix_indices[legacy_label]:
+            group_index = matrix_indices[legacy_label].popleft()
+        else:
             if verbose:
-                sys.exit(f"The computeMatrix output is missing the '{label}' region group.")
+                sys.exit(f"The computeMatrix output is missing a matching '{label}' region group.")
             continue
-        group_index = matrix_groups.index(label)
+        group_labels.append(matrix_groups[group_index])
         start, end = hm.parameters["group_boundaries"][group_index:group_index + 2]
         by_name = {}
         by_coords = {}
@@ -812,7 +802,6 @@ def sortMatrix(hm, regionsFileName, transcriptID, transcript_id_designator, verb
             by_coords.setdefault(coords, []).append(index)
 
         used = set()
-        requested = regions[labels[label]]
         for entry in requested:
             if isinstance(entry, tuple):
                 name, coords = entry

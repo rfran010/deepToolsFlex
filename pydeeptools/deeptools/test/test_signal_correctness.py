@@ -263,18 +263,43 @@ def test_plotters_do_not_reapply_raw_thresholds_to_antisense(tmp_path):
         assert image.stat().st_size > 0
 
 
-def test_same_stem_region_files_keep_separate_groups(tmp_path):
-    signal = bigwig(tmp_path / "signal.bw", "chr1", [(0, 200, 1.0)])
-    beds = [tmp_path / "first" / "regions.bed", tmp_path / "second" / "regions.bed"]
-    for index, bed in enumerate(beds):
-        bed.parent.mkdir()
-        bed.write_text(f"chr1\t{10 * index}\t{10 * (index + 1)}\tregion{index}\n")
-    out = tmp_path / "matrix.gz"
-    computeMatrix2.main(["reference-point", "-R", *map(str, beds), "-S", signal,
-                         "-b", "0", "-a", "10", "-bs", "10", "-p", "1", "-o", str(out)])
-    header, names, _ = matrix_file(out)
-    assert header["group_boundaries"] == [0, 1, 2]
-    assert names == ["region0", "region1"]
+@pytest.mark.parametrize("legacy_labels", [False, True])
+def test_same_stem_region_files_round_trip_through_sort(tmp_path, legacy_labels):
+    signal = bigwig(tmp_path / "signal.bw", "chr1", [(0, 20, 1.0), (20, 40, 2.0)])
+    first = tmp_path / "first" / "regions.bed"
+    second = tmp_path / "second" / "regions.bed"
+    literal_suffix = tmp_path / "regions_r1.bed"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_text("chr1\t0\t10\tshared\n")
+    second.write_text("chr1\t20\t30\tshared\nchr1\t10\t20\tother\n")
+    literal_suffix.write_text("chr1\t30\t40\tliteral\n")
+    inputs = [str(first), str(second), str(literal_suffix)]
+    matrix = tmp_path / "matrix.gz"
+    ordered = tmp_path / "ordered.gz"
+    computeMatrix2.main(["reference-point", "-R", *inputs, "-S", signal,
+                         "-b", "0", "-a", "10", "-bs", "10", "-p", "1", "-o", str(matrix),
+                         "--sortRegions", "ascend"])
+    header, names, _ = matrix_file(matrix)
+    assert header["group_labels"] == ["regions", "regions", "regions_r1"]
+    assert header["group_boundaries"] == [0, 1, 3, 4]
+    assert names == ["shared", "other", "shared", "literal"]
+    expected_labels = ["regions", "regions_r1", "regions_r1_r1"] if legacy_labels else header["group_labels"]
+    if legacy_labels:
+        with gzip.open(matrix, "rt") as handle:
+            next(handle)
+            rows = handle.read()
+        with gzip.open(matrix, "wt") as handle:
+            header["group_labels"] = expected_labels
+            handle.write("@" + json.dumps(header) + "\n" + rows)
+
+    computeMatrixOperations.main(["sort", "-m", str(matrix), "-R", *inputs, "-o", str(ordered)])
+    header, names, values = matrix_file(ordered)
+    assert header["group_labels"] == expected_labels
+    assert header["group_boundaries"] == [0, 1, 3, 4]
+    assert names == ["shared", "shared", "other", "literal"]
+    np.testing.assert_array_equal(values[:, 0], [1.0, 2.0, 1.0, 2.0])
+
 
 def test_bpm_counts_bin_overlaps_and_uses_full_input_for_region(tmp_path):
     path = bam_file(tmp_path / "bpm.bam", [(0, 5, "20M"), (1, 0, "10M")])
