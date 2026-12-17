@@ -117,7 +117,7 @@
         <expand macro="minMappingQuality"/>
         <expand macro="samFlags"/>
         <expand macro="fragLength"/>
-        <expand macro="blacklist"/>
+        <expand macro="rust_blacklist"/>
         <param argument="--filterMetrics" type="boolean" label="Save the total number of reads seen and remaining after filtering to a text file?"/>
         <param argument="--filteredOutReads" type="boolean" label="Save alignments NOT passing the filtering criteria?"/>
     </inputs>
@@ -178,6 +178,11 @@
         </test>
     </tests>
     <help>
+
+An explicit shift takes precedence over the ATAC preset. The reads remaining in
+the metrics exclude alignments discarded during shifting. One optional BED
+blacklist excludes reads whose reference spans overlap its intervals.
+
 <![CDATA[
 
 What it does

@@ -19,7 +19,18 @@ If you are not familiar with BAM, bedGraph and bigWig formats, you can read up o
 Usage hints
 ^^^^^^^^^^^^
 
-Output signal can be transformed before the bedGraph or bigWig is written with ``--transform log2``, ``log10``, ``zscore``, or ``minmax`` (0--100). Log transforms support ``--transform-pseudocount none``, ``auto`` (half the smallest positive finite value), or a non-negative number. Transformations use absolute magnitudes and warn if the generated signal contains both signs. ``--transform none`` preserves the existing signed output behavior.
+``--transform`` applies ``log2``, ``log10``, ``zscore``, ``minmax``,
+``min``, or ``max`` to the final output signal. Transformation starts with
+absolute magnitudes by default. Mixed signs trigger a warning since these
+can indicate prior transformation. ``--absolutely-not`` preserves signed
+input values and warns if they include negatives. The default transform,
+``none``, leaves the signal unchanged.
+
+``minmax`` maps the observed minimum and maximum to 0 and 100.
+``min`` expresses the distance from the observed minimum as a percentage
+of that minimum. ``max`` expresses the value as a percentage of the
+observed maximum. Log transforms accept ``--transform-pseudocount none``, ``auto``
+(half the smallest positive finite value), or a non-negative number.
 
 * A smaller bin size value will result in a higher resolution of the coverage track but also in a larger file size.
 * The 1x normalization (RPGC) requires the input of a value for the **effective genome size**, which is the mappable part of the reference genome. Of course, this value is species-specific. The command line help of this tool offers suggestions for a number of model species.
@@ -30,7 +41,31 @@ Output signal can be transformed before the bedGraph or bigWig is written with `
 
 .. note:: Like BAM files, bigWig files are compressed, binary files. If you would like to see the coverage values, choose the bedGraph output via ``--outFileFormat``.
 
-.. note:: As of deepTools 4.0.0, ``bamCoverage`` uses a new Rust-backed core. ``--blackListFileName`` may be gzip-compressed and blacklist filtering is done at base-pair resolution rather than by rejecting whole genomic chunks. ``--ignoreDuplicates`` has been removed; use ``--samFlagExclude`` against a BAM file with duplicates marked instead.
+One optionally gzip-compressed BED blacklist is supported. BAM reads whose
+reference spans overlap a blacklist interval are excluded. A bin overlapping
+the half-open blacklist is represented as NaN in bedGraph and as a gap in
+bigWig. The bin keeps its original coordinates. Smoothing excludes masked
+bins. Use ``--samFlagExclude 1024`` with a BAM whose duplicates are marked.
+
+``--region`` clips the output to the requested coordinates. Coverage uses
+genome-aligned bins and includes reads and smoothing windows that cross the
+region edge. Read-count normalization and automatic fragment-length estimation
+use the full input. Smoothing averages complete bins and is a no-op when
+the window contains fewer than two bins. Output values are stored without rounding to two decimal places. Track z-score statistics weight each interval by its base count.
+
+BPM divides each bin count by the sum of eligible raw bin counts across
+the full input in millions. A read overlapping two bins contributes to
+both. Blacklisted bins and chromosomes excluded with
+``--ignoreForNormalization`` do not contribute, and smoothing is applied
+after the denominator is determined. ``--region`` only limits the output.
+
+``--scaleFactor`` multiplies the selected normalization factor. RPGC infers
+read length from the CIGAR even when BAM sequences are omitted, and
+normalization reports an error when no eligible reads remain. MNase coverage
+counts fragment centers, while depth normalization uses eligible alignments
+before the MNase-specific center and default fragment-length selection.
+``--centerReads`` alone preserves coverage. Two-value ``--Offset`` ranges are
+clipped to the available aligned bases.
 
 Usage example for ChIP-seq
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

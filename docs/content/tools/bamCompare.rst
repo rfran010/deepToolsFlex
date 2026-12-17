@@ -5,7 +5,18 @@ bamCompare
 
 ``bamCompare`` can be used to generate a :ref:`bigWig` or :ref:`bedGraph` file based on **two BAM** files that are compared to each other while being simultaneously normalized for sequencing depth.
 
-The optional ``--transform`` family applies a final magnitude transformation before writing the output track. Available methods are ``log2``, ``log10``, ``zscore``, and 0--100 ``minmax``; ``--transform-pseudocount`` controls log handling and accepts ``none``, ``auto``, or a non-negative number. Mixed-sign generated signals produce a warning before their absolute magnitudes are transformed.
+``--transform`` applies ``log2``, ``log10``, ``zscore``, ``minmax``,
+``min``, or ``max`` to the final output signal. Transformation starts with
+absolute magnitudes by default. Mixed signs trigger a warning since these
+can indicate prior transformation. ``--absolutely-not`` preserves signed
+input values and warns if they include negatives. The default transform,
+``none``, leaves the signal unchanged.
+
+``minmax`` maps the observed minimum and maximum to 0 and 100.
+``min`` expresses the distance from the observed minimum as a percentage
+of that minimum. ``max`` expresses the value as a percentage of the
+observed maximum. Log transforms accept ``--transform-pseudocount none``, ``auto``
+(half the smallest positive finite value), or a non-negative number.
 
 .. image:: ../../images/norm_IGVsnapshot_indFiles.png
 
@@ -25,11 +36,34 @@ The basic algorithm works proceeds in two steps:
    - The genome is transversed and the log2 ratio/ratio/difference/etc. for each bin of fixed width is computed.
 
 
+``--normalizeUsing`` normalizes each BAM independently and disables
+read-count matching. Use ``--scaleFactors 0:0`` to set both multipliers to
+zero. Smoothing is applied to each BAM before comparison. Skipped bins remain
+gaps even when adjacent reported values are equal. With zero pseudocounts,
+undefined ratios such as 0/0 are omitted. Signed infinities can still be
+written when no output transform is selected. SES scaling is unavailable.
+
 .. argparse::
    :ref: deeptools.bamCompare2.parseArguments
    :prog: bamCompare
    :nodefault:
 
-.. note:: As of deepTools 4.0.0, ``bamCompare`` uses a new Rust-backed core. ``--blackListFileName`` may be gzip-compressed and blacklist filtering is done at base-pair resolution rather than by rejecting whole genomic chunks. The SES scaling method and ``--ignoreDuplicates`` have both been removed; for duplicate removal use ``--samFlagExclude`` against a BAM file with duplicates marked.
+One optionally gzip-compressed BED blacklist is supported. BAM reads whose
+reference spans overlap a blacklist interval are excluded. A bin overlapping
+the half-open blacklist is represented as NaN in bedGraph and as a gap in
+bigWig. The bin keeps its original coordinates. Smoothing excludes masked
+bins. Use ``--samFlagExclude 1024`` with a BAM whose duplicates are marked.
+
+``--region`` clips the output to the requested coordinates. Coverage uses
+genome-aligned bins and includes reads and smoothing windows that cross the
+region edge. Read-count normalization and automatic fragment-length estimation
+use the full input. Smoothing averages complete bins and is a no-op when
+the window contains fewer than two bins. Output values are stored without rounding to two decimal places. Track z-score statistics weight each interval by its base count.
+
+BPM divides each bin count by the sum of eligible raw bin counts across
+the full input in millions. A read overlapping two bins contributes to
+both. Blacklisted bins and chromosomes excluded with
+``--ignoreForNormalization`` do not contribute, and smoothing is applied
+after the denominator is determined. ``--region`` only limits the output.
 
 .. note:: ``--normalizeUsing RPGC`` is **not supported** by ``bamCompare`` and will exit with an error. Use ``--normalizeUsing RPKM``, ``CPM`` or ``BPM``, or leave ``--scaleFactorsMethod`` at its default (``readCount``) to equalize sequencing depth between the two samples instead.

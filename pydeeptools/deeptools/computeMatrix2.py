@@ -304,11 +304,8 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
             "--nanAfterEnd",
             action="store_true",
             default=False,
-            help="If set, any values after the region end "
-            "are discarded. This is useful to visualize "
-            "the region end when not using the "
-            "scale-regions mode and when the reference-"
-            "point is set to the TSS.",
+            help="Mask signal beyond the TES when anchored at the TSS, beyond the TSS "
+            "when anchored at the TES, or outside both region boundaries when anchored at the center.",
         )
 
     optional.add_argument(
@@ -323,7 +320,7 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         choices=["mean", "sum"],
         default="sum",
         help="How summarized plus and minus signals are combined without sense/antisense. "
-        "The default sums strand magnitudes.",
+        "The default sums the two strand summaries after binning and before the transform.",
     )
     optional.add_argument(
         "--absolute-values", "--absoluteValues",
@@ -340,14 +337,14 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
     optional.add_argument(
         "--no-negation", "--noNegation",
         action="store_true",
-        help="Do not negate antisense output values.",
+        help="Keep ordinary transformed sense and antisense values without shifting or negating.",
     )
     optional.add_argument(
         "--replicate-variation", "--replicateVariation",
         choices=["none", "sd", "sem"],
         default="none",
         help="Optionally write a companion per-bin sample standard deviation (sd) or "
-        "standard error of the mean (sem) matrix across replicates.",
+        "standard error of the mean (sem) matrix across binned replicates before transformation.",
     )
     optional.add_argument(
         "--sense",
@@ -361,7 +358,7 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         "regions. Values are emitted as negative signal.",
     )
 
-    signal_transform.add_arguments(parser)
+    signal_transform.add_arguments(parser, magnitude_options=False)
 
     optional.add_argument(
         "--binSize",
@@ -417,18 +414,17 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
 
     optional.add_argument(
         "--missingDataAsZero",
-        help="If set, missing data (NAs) will be treated as zeros. "
-        "The default is to ignore such cases, which will be depicted as black areas in "
-        "a heatmap. (see the --missingDataColor argument "
-        "of the plotHeatmap command for additional options).",
+        help="If set, gaps within an existing signal chromosome are treated as zeros. "
+        "A region can be kept if its chromosome occurs in any track. Tracks missing "
+        "that chromosome emit a warning and contribute NaN. "
+        "Heatmaps show missing cells using --missingDataColor.",
         action="store_true",
     )
 
     optional.add_argument(
         "--skipZeros",
-        help="Whether regions with only scores of zero "
-        "should be included or not. Default is to include "
-        "them.",
+        help="Exclude regions whose scaled raw signal has no nonzero values. "
+        "Missing cells are ignored, and signed values that cancel remain signal.",
         action="store_true",
     )
 
@@ -436,24 +432,24 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         "--minThreshold",
         default=None,
         type=float,
-        help="Numeric value. Any region containing a "
-        "value that is less than or equal to this "
-        "will be skipped. This is useful to skip, "
+        help="Numeric value. In a row without missing bins, any "
+        "value at or below this threshold causes the region to be skipped. This is useful to skip, "
         "for example, genes where the read count is zero "
         "for any of the bins. This could be the result of "
-        "unmappable areas and can bias the overall results. (Default: %(default)s)",
+        "unmappable areas and can bias the overall results. "
+        "Thresholds use signal before scaling, transformations and antisense negation. (Default: %(default)s)",
     )
 
     optional.add_argument(
         "--maxThreshold",
         default=None,
         type=float,
-        help="Numeric value. Any region containing a value "
-        "greater than or equal to this "
-        "will be skipped. The maxThreshold is useful to "
+        help="Numeric value. In a row without missing bins, any value at or above this threshold "
+        "causes the region to be skipped. The maxThreshold is useful to "
         "skip those few regions with very high read counts "
         "(e.g. micro satellites) that may bias the average "
-        "values. (Default: %(default)s)",
+        "values. Thresholds use signal before scaling, transformations and antisense negation. "
+        "(Default: %(default)s)",
     )
 
     optional.add_argument(
@@ -496,7 +492,8 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
 
     optional.add_argument(
         "--scale",
-        help="If set, all values are multiplied by this number. (Default: %(default)s)",
+        help="Multiply the output signal by this number. Scaling also affects signal-based sorting "
+        "and --skipZeros. Thresholds use unscaled signal. (Default: %(default)s)",
         type=float,
         default=1,
     )
@@ -839,10 +836,6 @@ def process_args(args=None):
     if not args.sortUsingSamples:
         args.sortUsingSamples = []
 
-    if not args.minThreshold:
-        args.minThreshold = 0.0
-    if not args.maxThreshold:
-        args.maxThreshold = 0.0
     return args
 
 

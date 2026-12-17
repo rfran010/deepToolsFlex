@@ -15,6 +15,12 @@ plotHeatmap
 Details
 ^^^^^^^
 
+Clustering uses zeros internally for missing measurements and preserves
+missing cells in the displayed matrix. Silhouette scoring assigns zero
+to singleton clusters and uses the other row's distance for a two-row
+cluster. Thresholds already applied by ``computeMatrix`` are not applied
+again. Plotting still honors thresholds stored in older matrices.
+
 Defaults may be set under a ``plotHeatmap:`` key in a YAML/JSON ``--config`` file; explicit
 CLI values win. See :doc:`../deeptoolsflex_features` for the shared configuration format.
 
@@ -22,14 +28,28 @@ CLI values win. See :doc:`../deeptoolsflex_features` for the shared configuratio
     individually. Also, we added the option to remove the boxes around the heatmaps.
 
 
-By default, ``plotHeatmap`` does not change the values that ``computeMatrix`` calculated; it simply translates them into heatmaps and summary plots. The optional ``--transform`` setting can instead apply a magnitude-based ``log2``, ``log10``, ``zscore``, or 0--100 ``minmax`` transformation immediately after the matrix is loaded. Use ``--transform-scope local`` for independent per-sample statistics or ``global`` for statistics pooled across all samples. Log transforms accept ``--transform-pseudocount none``, ``auto`` (half the smallest positive finite value), or a non-negative number.
+By default, ``plotHeatmap`` displays the values stored by ``computeMatrix``.
+An explicit plot transform takes absolute values before computing statistics
+unless ``--absolutely-not`` is supplied. Mixed signs warn because the input
+may already be transformed. Preserving signed input also warns on any
+negative value. ``minmax`` maps the selected data minimum and maximum to 0
+and 100. ``min`` expresses distance from the observed minimum as a
+percentage of that minimum. ``max`` expresses each value as a percentage
+of the observed maximum. Use ``--transform-scope local`` for per-sample statistics, ``global``
+for pooled statistics, or ``scaleGroups`` to use the groups from
+``--scaleGroups``. Log transforms use ``--transform-pseudocount``.
 
 When ``--samplesLabel`` supplies one label per biological parent in a stranded matrix,
 ``plotHeatmap`` expands the labels using ``sample_parent_indices`` and ``sample_kinds``
 metadata, appending ``_sense`` or ``_antisense`` to each displayed child. A complete list
 with one label per displayed sample is used unchanged.
 
-For stranded matrices, raw zero signal is anchored at transformed zero. Samples ending in ``_sense`` increase positively from zero, while samples ending in ``_antisense`` use the same transformed magnitude inverted below zero, so stronger antisense signal is more negative. A warning is emitted when a sample contains both positive and negative raw values, since non-default transformations operate on absolute magnitudes. Stranded log transforms require a positive pseudocount so that zero has a finite transformed origin.
+With a plot transform, stranded z-scores are shifted by each displayed
+sample's minimum and antisense is mirrored below zero. Min–max only needs
+the final antisense negation. Log transforms use raw zero as the anchor and
+require a positive pseudocount. ``--no-negation`` bypasses these
+presentation steps for the plot transform. Change the original matrix in
+``computeMatrix`` if it already contains translated or mirrored values.
 It offers a large variety of parameters to explore various visualizations and customize the resulting image (see the commands above).
 
 Classic deepTools 3 view

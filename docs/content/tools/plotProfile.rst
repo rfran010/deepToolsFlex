@@ -11,12 +11,15 @@ plotProfile
 Details
 ^^^^^^^^
 
+Thresholds already applied by ``computeMatrix`` are not applied again.
+Plotting still honors thresholds stored in older matrices.
+
 Like :doc:`plotHeatmap`, ``plotProfile`` simply takes the compressed matrix produced by ``computeMatrix`` and turns it into summary plots.
 
 Defaults may be set under a ``plotProfile:`` key in a YAML/JSON ``--config`` file; explicit
 CLI values win. See :doc:`../deeptoolsflex_features` for the shared configuration format.
 
-The ``--transform``, ``--transform-pseudocount``, and ``--transform-scope`` options apply the same pre-plot magnitude transformations documented for :doc:`plotHeatmap`, including local or pooled global statistics and stranded sense/antisense polarity handling.
+The ``--transform``, ``--transform-pseudocount``, and ``--transform-scope`` options apply the same pre-plot magnitude transformations documented for :doc:`plotHeatmap`, including local, global, or scale-group statistics and stranded sense/antisense polarity. Use ``--no-negation`` to display the ordinary transformed values or ``--absolutely-not`` to preserve input signs before transforming.
 
 In addition to a large range of parameters for optimizing the visualization, you can also export the values underlying the profiles as tables.
 

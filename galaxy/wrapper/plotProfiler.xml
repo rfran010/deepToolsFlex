@@ -14,6 +14,7 @@
             --matrixFile "$matrixFile"
             --outFileName "$outFileName"
             @TRANSFORM_OPTIONS@
+            $noNegation
 
             #if $output.showOutputSettings == "yes"
                 --plotFileFormat '$output.outFileFormat'
@@ -56,7 +57,11 @@
     </command>
     <inputs>
         <expand macro="matrixFile" />
-        <expand macro="transform_options"/>
+        <expand macro="transform_options">
+            <option value="scaleGroups">pool by the display scale groups</option>
+        </expand>
+        <param argument="--no-negation" name="noNegation" type="boolean" truevalue="--no-negation" falsevalue=""
+            label="Keep the ordinary transformed values for both strands"/>
 
         <expand macro="input_graphic_output_settings">
             <expand macro="input_image_file_format" />
@@ -153,6 +158,11 @@
         </test>
     </tests>
     <help>
+
+The profile uses the rows retained by computeMatrix. Thresholds already applied
+during matrix creation are not applied again. Stored thresholds in older matrices
+are still applied during plotting.
+
 <![CDATA[
 
 What it does

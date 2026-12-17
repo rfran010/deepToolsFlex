@@ -1411,7 +1411,8 @@ def test_combined_variation_counts_plus_and_minus_as_independent_observations(tm
 
 
 @pytest.mark.parametrize("missing_as_zero", [False, True])
-def test_compute_matrix_handles_missing_chromosome_in_later_track(tmp_path, capfd, missing_as_zero):
+@pytest.mark.parametrize("partial_first", [False, True])
+def test_compute_matrix_handles_missing_chromosome_in_either_track(tmp_path, capfd, missing_as_zero, partial_first):
     regions = tmp_path / "regions.bed"
     regions.write_text("chrM\t20\t30\tfirst\t0\t+\nchrM\t40\t50\tsecond\t0\t+\n"
                        "chr1\t20\t30\tthird\t0\t+\n")
@@ -1423,6 +1424,8 @@ def test_compute_matrix_handles_missing_chromosome_in_later_track(tmp_path, capf
             for chrom in chromosomes:
                 track.addEntries([chrom], [0], ends=[100], values=[2.0])
         tracks.append(path)
+    if partial_first:
+        tracks.reverse()
     output = str(tmp_path / "matrix.gz")
     args = [
         "reference-point", "-R", str(regions), "-S", *tracks,
@@ -1434,8 +1437,8 @@ def test_compute_matrix_handles_missing_chromosome_in_later_track(tmp_path, capf
     cm.main(args)
 
     _, data = _parse_mat_gz(output)
-    missing = 0.0 if missing_as_zero else np.nan
-    np.testing.assert_allclose(data, [[2.0, missing], [2.0, missing], [2.0, 2.0]])
+    expected = np.array([[2.0, np.nan], [2.0, np.nan], [2.0, 2.0]])
+    np.testing.assert_allclose(data, expected[:, ::-1] if partial_first else expected)
     assert capfd.readouterr().err.count("Chromosome 'chrM' is absent") == 1
 
 

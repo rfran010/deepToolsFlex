@@ -440,7 +440,7 @@ class Correlation:
         plt.savefig(plot_filename, format=image_format)
         plt.close()
 
-    def plot_pca(self, plot_filename=None, PCs=None, plot_title='', image_format=None, plotWidth=12, plotHeight=10, cols=None, marks=None, add_labels=False, ggplot=False):
+    def plot_pca(self, plot_filename=None, PCs=None, plot_title='', image_format=None, plotWidth=12, plotHeight=10, cols=None, marks=None, add_labels=False, ggplot=False, *, legacy_loadings=False):
         """
         Plot the PCA of a matrix: each sample is plotted at its score
         (projection) onto the requested principal components.
@@ -466,34 +466,27 @@ class Correlation:
             m = m[idx, :]
             rvs = rvs[idx]
 
-        m = m.T
-
-        # Center and scale each column to zero mean and unit variance
-        col_mean = m.mean(axis=0)
-        col_std = m.std(axis=0)
-        col_std[col_std == 0] = 1.0
-        m2 = (m - col_mean) / col_std
-
-        # PCA via SVD of the (re-)centered matrix, mirroring sklearn's PCA().
-        n_samples = m2.shape[0]
-        X = m2 - m2.mean(axis=0)
-        U, S, Vt = svd(X, full_matrices=False)
-
-        # Deterministic sign convention (sklearn's svd_flip, u_based_decision).
-        max_abs_cols = np.argmax(np.abs(U), axis=0)
-        signs = np.sign(U[max_abs_cols, range(U.shape[1])])
-        U *= signs
-        Vt *= signs[:, None]
-
-        # Eigenvalues and % variance explained.
-        eigenvalues = (S ** 2) / (n_samples - 1)
-        variance = eigenvalues / eigenvalues.sum()
-        pvar = variance / variance.sum()
-
-        # With samples as observations, U * S gives each sample's score
-        # (projection) onto the PCs (rows=samples, cols=components). Orient
-        # as (components, samples) to match the indexing used below.
-        Wt = (U * S).T
+        if legacy_loadings:
+            if m.shape[0] < 2:
+                raise ValueError("Legacy PCA loadings require at least two input regions.")
+            # deepTools 3.5.1 used samples as columns and reported Vh and S².
+            std = m.std(axis=0, ddof=1)
+            std[std == 0] = 1
+            _, singular_values, Wt = np.linalg.svd((m - m.mean(axis=0)) / std, full_matrices=False)
+            eigenvalues = singular_values ** 2
+        else:
+            m = m.T
+            col_std = m.std(axis=0)
+            col_std[col_std == 0] = 1
+            m2 = (m - m.mean(axis=0)) / col_std
+            X = m2 - m2.mean(axis=0)
+            U, S, _ = svd(X, full_matrices=False)
+            max_abs_cols = np.argmax(np.abs(U), axis=0)
+            U *= np.sign(U[max_abs_cols, range(U.shape[1])])
+            eigenvalues = (S ** 2) / (m2.shape[0] - 1)
+            Wt = (U * S).T
+        total = eigenvalues.sum()
+        pvar = eigenvalues / total if total else np.zeros_like(eigenvalues)
 
         if plot_filename is not None:
             n = n_bars = len(self.labels)

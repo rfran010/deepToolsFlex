@@ -248,7 +248,7 @@ def normalization_options():
                        'None = the default and equivalent to not setting this option at all. '
                        'RPKM = Reads Per Kilobase per Million mapped reads; '
                        'CPM = Counts Per Million mapped reads, same as CPM in RNA-seq; '
-                       'BPM = Bins Per Million mapped reads, same as TPM in RNA-seq; '
+                       'BPM = Binned counts Per Million; '
                        'RPGC = reads per genomic content (1x normalization); '
                        'Mapped reads are considered after blacklist filtering (if applied). '
                        'RPKM (per bin) =  number of reads per bin / '
@@ -256,7 +256,7 @@ def normalization_options():
                        'CPM (per bin) =  number of reads per bin / '
                        'number of mapped reads (in millions). '
                        'BPM (per bin) =  number of reads per bin / '
-                       'sum of all reads per bin (in millions). '
+                       'the sum of unmasked bin counts across the input (in millions), before smoothing. '
                        'RPGC (per bin) = number of reads per bin / '
                        'scaling factor for 1x average coverage. '
                        'This scaling factor, in turn, is determined from the '
@@ -304,15 +304,13 @@ def normalization_options():
                        'example, if the --binSize is set to 20 and the '
                        '--smoothLength is set to 60, then, for each '
                        'bin, the average of the bin and its left and right '
-                       'neighbors is considered. Any value smaller than '
-                       '--binSize will be ignored and no smoothing will be '
-                       'applied.',
+                       'neighbors is considered. A window containing only one bin leaves that bin unchanged.',
                        type=int)
 
     return parser
 
 
-def getParentArgParse(args=None, binSize=True, blackList=True):
+def getParentArgParse(args=None, binSize=True, blackList=True, rust_bam=False):
     """
     Typical arguments for several tools
     """
@@ -342,8 +340,17 @@ def getParentArgParse(args=None, binSize=True, blackList=True):
                           type=genomicRegion)
 
     if blackList:
+        blacklist_help = (
+            "One optionally gzip-compressed BED file. Reads whose reference spans overlap "
+            "a blacklist interval are excluded. Adjust the effective genome size if relevant."
+            if rust_bam else
+            "A BED or GTF file (optionally gzip-compressed) containing regions that should be excluded from all "
+            "analyses. Filtering is performed at base-pair resolution, so only the portion of a read/fragment "
+            "that overlaps a blacklisted region is excluded. Please note that you should adjust the effective "
+            "genome size, if relevant."
+        )
         optional.add_argument('--blackListFileName', '-bl',
-                              help="A BED or GTF file (optionally gzip-compressed) containing regions that should be excluded from all analyses. Filtering is performed at base-pair resolution, so only the portion of a read/fragment that overlaps a blacklisted region is excluded. Please note that you should adjust the effective genome size, if relevant.",
+                              help=blacklist_help,
                               metavar="BED file",
                               nargs="+",
                               type=existingFile,
@@ -511,7 +518,7 @@ def heatmapperOutputArgs(args=None,
         default=200)
 
     from deeptools import signal_transform
-    signal_transform.add_arguments(parser)
+    signal_transform.add_arguments(parser, plot=True)
 
     return parser
 

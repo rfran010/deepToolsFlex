@@ -5,6 +5,7 @@ import os
 import sys
 import warnings
 from importlib.metadata import version
+from itertools import chain
 
 import deeptoolsintervals.parse as dti
 import numpy as np
@@ -656,71 +657,43 @@ def cbindMatrices(hm, args):
 
 
 def loadBED(firstline, fp, fname, labelColumn, labels, regions, defaultGroup):
-    """
-    Given a first line, possibly a label column and a list of labels and regions, add the labels and regions in the file to them
-    """
+    """Read names and coordinates in BED order, including inline group separators."""
+    local_regions = []
+    file_label = defaultGroup or os.path.splitext(os.path.basename(fname))[0]
 
-    # This is largely parseBED from deeptoolsintervals
-    labelIdx = None
-    localRegions = {}
+    def add_group(label, rows):
+        label = dti.findRandomLabel(labels, label)
+        labels[label] = len(regions)
+        regions.append(rows)
 
-    cols = firstline.strip().split("\t")
-    if labelColumn is not None:
-        label = cols.pop(labelColumn)
-        if label not in labels:
-            labels[label] = len(labels)
-        labelIdx = labels[label]
-        if labelIdx >= len(regions):
-            regions.append(localRegions)
-        else:
-            localRegions = regions[labelIdx]
-
-    if len(cols) >= 6:
-        name = cols[3]
-    else:
-        name = f"{cols[0]}:{cols[1]}-{cols[2]}"
-    localRegions[name] = len(localRegions)
-
-    for line in fp:
-        if line.startswith("#") and labelColumn is None:
-            if len(localRegions) > 0:
-                label = line[1:].strip()
-                if len(label):
-                    labels[dti.findRandomLabel(labels, label)] = len(labels)
-                else:
-                    labels[dti.findRandomLabel(labels, os.path.basename(fname))] = len(labels)
-                regions.append(localRegions)
-                localRegions = {}
+    for line in chain((firstline,), fp):
+        if isinstance(line, bytes):
+            line = line.decode()
+        if line.startswith("#"):
+            if labelColumn is None and local_regions:
+                add_group(line[1:].strip() or file_label, local_regions)
+                local_regions = []
             continue
-        elif line.startswith("#") and labelColumn is not None:
+        if not line.strip() or line.startswith(("track ", "browser ")):
             continue
-
-        cols = line.strip().split("\t")
-        if len(cols) < 3:
-            continue
+        cols = line.rstrip("\r\n").split("\t")
         if labelColumn is not None:
             label = cols.pop(labelColumn)
             if label not in labels:
-                labels[label] = len(labels)
-            labelIdx = labels[label]
-            if labelIdx >= len(regions):
-                regions.append({})
-            localRegions = regions[labelIdx]
+                labels[label] = len(regions)
+                regions.append([])
+            local_regions = regions[labels[label]]
+        if len(cols) < 3:
+            continue
+        chrom, start, end = cols[:3]
+        start, end = min(map(int, start.split(","))), max(map(int, end.split(",")))
+        if start >= end:
+            continue
+        name = cols[3] if len(cols) > 3 and cols[3] not in ("", ".", "+", "-") else None
+        local_regions.append((name, (chrom, start, end)))
 
-        if len(cols) >= 6:
-            name = cols[3]
-        else:
-            name = f"{cols[0]}:{cols[1]}-{cols[2]}"
-        name = dti.findRandomLabel(localRegions, name)
-        localRegions[name] = len(localRegions)
-
-    # Handle the last group if there is no label
-    if labelIdx is None and len(localRegions) > 0:
-        if defaultGroup is not None:
-            labels[dti.findRandomLabel(labels, defaultGroup)] = len(labels)
-        else:
-            labels[dti.findRandomLabel(labels, os.path.basename(fname))] = len(labels)
-        regions.append(localRegions)
+    if labelColumn is None and local_regions:
+        add_group(file_label, local_regions)
 
 
 def loadGTFtranscript(cols, label, defaultGroup, transcript_id_designator):
@@ -782,9 +755,8 @@ def sortMatrix(hm, regionsFileName, transcriptID, transcript_id_designator, verb
 
     labels = {}
     regions = []
-    defaultGroup = None
-    if len(regionsFileName) == 1:
-        defaultGroup = "genes"
+    matrix_groups = hm.parameters["group_labels"]
+    defaultGroup = matrix_groups[0] if len(regionsFileName) == len(matrix_groups) == 1 else None
     for fname in regionsFileName:
         fp = dti.openPossiblyCompressed(fname)
         line = dti.getNext(fp)
@@ -820,54 +792,54 @@ def sortMatrix(hm, regionsFileName, transcriptID, transcript_id_designator, verb
             if e not in s1:
                 sys.exit(f"The computeMatrix output is missing the '{e}' region group. It has {s1} but the specified regions have {labels.keys()}.\n")
 
-    # Make a dictionary out of current labels and regions
-    d = {}
-    pos = 0
-    groupSizes = {}
-    for idx, label in enumerate(hm.parameters['group_labels']):
-        s = hm.parameters['group_boundaries'][idx]
-        e = hm.parameters['group_boundaries'][idx + 1]
-        if label not in labels:
-            continue
-        d[label] = {}
-        groupSize = 0
-        for reg in hm.matrix.regions[s:e]:
-            d[label][reg[2]] = pos
-            pos += 1
-            groupSize += 1
-        groupSizes[label] = groupSize
-
-    # Convert labels to an ordered list
-    labelsList = [""] * len(labels)
-    for k, v in labels.items():
-        labelsList[v] = k
-
-    # Reorder
+    # Use real matrix indices and retain duplicate names/coordinates in matrix order.
     order = []
     boundaries = [0]
-    for idx, label in enumerate(labelsList):
-        # Make an ordered list out of the region names in this region group
-        _ = [""] * len(regions[idx])
-        for k, v in regions[idx].items():
-            _[v] = k
-        sz = 0  # Track the number of enries actually matched
-        for name in _:
-            if name not in d[label]:
+    group_labels = list(labels)
+    for label in group_labels:
+        if label not in matrix_groups:
+            if verbose:
+                sys.exit(f"The computeMatrix output is missing the '{label}' region group.")
+            continue
+        group_index = matrix_groups.index(label)
+        start, end = hm.parameters["group_boundaries"][group_index:group_index + 2]
+        by_name = {}
+        by_coords = {}
+        for index in range(start, end):
+            chrom, blocks, name, *_ = hm.matrix.regions[index]
+            coords = (chrom, min(left for left, _ in blocks), max(right for _, right in blocks))
+            by_name.setdefault(name, []).append(index)
+            by_coords.setdefault(coords, []).append(index)
+
+        used = set()
+        requested = regions[labels[label]]
+        for entry in requested:
+            if isinstance(entry, tuple):
+                name, coords = entry
+                coordinate_matches = by_coords.get(coords, [])
+                name_matches = by_name.get(name, [])
+                exact_matches = (index for index in coordinate_matches if hm.matrix.regions[index][2] == name)
+                candidates = chain(exact_matches, name_matches, coordinate_matches)
+            else:
+                name = entry
+                candidates = by_name.get(name, [])
+            match = next((index for index in candidates if index not in used), None)
+            if match is None:
                 if verbose:
-                    sys.stderr.write(f"Skipping {name}, due to being absent in the computeMatrix output.\n")
+                    sys.stderr.write(f"Skipping {entry}, due to being absent in the computeMatrix output.\n")
                 continue
-            sz += 1
-            order.append(d[label][name])
-        if sz == 0 and verbose:
+            used.add(match)
+            order.append(match)
+        if not used and verbose:
             sys.exit(f"The region group {label} had no matching entries!\n")
-        boundaries.append(sz + boundaries[-1])
+        boundaries.append(len(order))
     hm.matrix.regions = [hm.matrix.regions[i] for i in order]
-    order = np.array(order)
+    order = np.array(order, dtype=int)
     hm.matrix.matrix = hm.matrix.matrix[order, :]
 
     # Update the parameters
-    hm.parameters["group_labels"] = labelsList
-    hm.matrix.group_labels = labelsList
+    hm.parameters["group_labels"] = group_labels
+    hm.matrix.group_labels = group_labels
     hm.parameters["group_boundaries"] = boundaries
     hm.matrix.group_boundaries = boundaries
 

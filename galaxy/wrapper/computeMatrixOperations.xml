@@ -209,6 +209,11 @@
         </test>
     </tests>
     <help>
+
+Sort accepts the original region files, including unnamed BED records and inline
+BED group labels. When the matrix and region input each contain one group, Sort
+uses the label stored in the matrix.
+
 <![CDATA[
 
 What it does

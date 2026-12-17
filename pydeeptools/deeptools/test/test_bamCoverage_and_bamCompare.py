@@ -1,7 +1,10 @@
+import math
 import os.path
 import tempfile
 from os import unlink
 
+import numpy as np
+import pysam
 import pytest
 
 import deeptools.bamCompare2 as bam_comp
@@ -32,6 +35,42 @@ testB.bam  3R                 <==============               ==============>
                                              ==============>
                                                             ==============>
         """
+
+
+def _assert_bedgraph_bins(lines, expected, width):
+    observed = {}
+    for line in lines:
+        chrom, start, end, value = line.split()
+        for coordinate in range(int(start), int(end), width):
+            observed[chrom, coordinate] = float(value)
+    assert observed.keys() == expected.keys()
+    np.testing.assert_allclose([observed[key] for key in expected], list(expected.values()), atol=2e-7, rtol=2e-6)
+
+
+def _blacklist_reference(bam):
+    with open(BEDFILE_FILTER) as handle:
+        intervals = [(chrom, int(start), int(end)) for chrom, start, end, *_ in
+                     (line.split() for line in handle if line.strip() and not line.startswith("#"))]
+    with pysam.AlignmentFile(bam) as reader:
+        counts = {(chrom, start): 0 for chrom, length in zip(reader.references, reader.lengths)
+                  for start in range(0, length, 50)}
+        lengths = []
+        for read in reader:
+            if read.is_unmapped or not read.flag & 512 or read.flag & 256 or read.mapping_quality < 5:
+                continue
+            chrom = read.reference_name
+            if any(chrom == name and read.reference_start < end and read.reference_end > start
+                   for name, start, end in intervals):
+                continue
+            lengths.append(read.infer_query_length())
+            hit = {position // 50 * 50 for left, right in read.get_blocks() for position in range(left, right)}
+            for start in hit:
+                if (chrom, start) in counts:
+                    counts[chrom, start] += 1
+    for chrom, bin_start in counts:
+        if any(chrom == name and bin_start + 50 > start and bin_start < end for name, start, end in intervals):
+            counts[chrom, bin_start] = np.nan
+    return counts, lengths
 
 
 def test_bam_coverage_arguments():
@@ -128,7 +167,7 @@ def test_bam_coverage_normalizeUsingRPKM():
 def test_bam_coverage_scaleFactor():
     """
     Test --scaleFactor. A manual scale factor is applied directly to the raw
-    coverage (and takes precedence over --normalizeUsing).
+    coverage when no normalization is requested.
     """
     _, outfile = tempfile.mkstemp(suffix=".bg")
     for fname in [BAMFILE_B]:
@@ -216,8 +255,7 @@ def test_bam_compare_ZoverZ():
 
     with open(outfile, 'r') as _foo:
         resp = _foo.readlines()
-    expected = ['3R\t50\t100\t-1\n', '3R\t100\t150\t0\n', '3R\t150\t200\t-0.58\n']
-    assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+    _assert_bedgraph_bins(resp, {("3R", 50): -1.0, ("3R", 100): 0.0, ("3R", 150): math.log2(2 / 3)}, 50)
     unlink(outfile)
 
 
@@ -294,8 +332,7 @@ def test_bam_compare_scale_factors_ratio():
         (scale factors [1,0.5])                   (1+1)/(1+1*0.5)=1.33
         """
 
-        expected = ['3R\t0\t50\t1\n', '3R\t50\t100\t0.67\n', '3R\t100\t150\t1.33\n', '3R\t150\t200\t1\n']
-        assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+        _assert_bedgraph_bins(resp, {("3R", 0): 1.0, ("3R", 50): 2 / 3, ("3R", 100): 4 / 3, ("3R", 150): 1.0}, 50)
         unlink(outfile)
 
 
@@ -357,28 +394,9 @@ def test_bam_coverage_filter_blacklist():
         with open(outfile, 'r') as _foo:
             resp = _foo.readlines()
 
-        expected = [
-            "3R\t0\t100\t0\n",
-            "3R\t100\t150\t1.75\n",
-            "3R\t150\t200\t5.84\n",
-            "3R\t200\t250\t6.04\n",
-            "3R\t250\t300\t3.7\n",
-            "3R\t300\t400\t2.53\n",
-            "3R\t400\t450\t4.28\n",
-            "3R\t450\t500\t4.48\n",
-            "3R\t500\t550\t2.14\n",
-            "3R\t550\t600\t2.92\n",
-            "3R\t600\t650\t5.45\n",
-            "3R\t650\t750\t3.89\n",
-            "3R\t750\t800\t2.73\n",
-            "3R\t800\t900\t0\n",
-            "3R\t900\t950\t0.58\n",
-            "3R\t950\t1000\t1.36\n",
-            "3R\t1000\t1050\t0.78\n",
-            "3R\t1050\t1500\t0\n"
-        ]
-
-        assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+        counts, lengths = _blacklist_reference(fname)
+        scale = 1400 / (len(lengths) * np.median(lengths))
+        _assert_bedgraph_bins(resp, {bin_: count * scale for bin_, count in counts.items()}, 50)
         unlink(outfile)
 
 
@@ -539,28 +557,13 @@ def test_bam_compare_filter_blacklist():
 
         with open(outfile, 'r') as _foo:
             resp = _foo.readlines()
-        expected = [
-            "3R\t0\t100\t0\n",
-            "3R\t100\t150\t-0.13\n",
-            "3R\t150\t200\t-0.1\n",
-            "3R\t200\t250\t0.03\n",
-            "3R\t250\t300\t0.21\n",
-            "3R\t300\t350\t0.09\n",
-            "3R\t350\t400\t-0.1\n",
-            "3R\t400\t450\t-0.01\n",
-            "3R\t450\t500\t0.05\n",
-            "3R\t500\t550\t0.11\n",
-            "3R\t550\t600\t0.08\n",
-            "3R\t600\t700\t-0.01\n",
-            "3R\t700\t750\t-0.13\n",
-            "3R\t750\t800\t-0.18\n",
-            "3R\t800\t900\t0\n",
-            "3R\t900\t950\t0.32\n",
-            "3R\t950\t1000\t0.16\n",
-            "3R\t1000\t1050\t-0.01\n",
-            "3R\t1050\t1500\t0\n"
-        ]
-        assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+        first, first_lengths = _blacklist_reference(A)
+        second, second_lengths = _blacklist_reference(B)
+        minimum = min(len(first_lengths), len(second_lengths))
+        first_scale, second_scale = minimum / len(first_lengths), minimum / len(second_lengths)
+        expected = {bin_: math.log2((count * first_scale + 1) / (second[bin_] * second_scale + 1))
+                    for bin_, count in first.items() if bin_ in second}
+        _assert_bedgraph_bins(resp, expected, 50)
         unlink(outfile)
 
 
@@ -633,19 +636,10 @@ def test_bam_compare_nocollapse():
 
     with open(outfile, 'r') as _foo:
         resp = _foo.readlines()
-        expected = [
-            "3R\t0\t20\t0\n",
-            "3R\t20\t40\t0\n",
-            "3R\t40\t60\t-0.58\n",
-            "3R\t60\t80\t-0.58\n",
-            "3R\t80\t100\t-0.58\n",
-            "3R\t100\t120\t0.42\n",
-            "3R\t120\t140\t0.42\n",
-            "3R\t140\t160\t0.26\n",
-            "3R\t160\t180\t0\n",
-            "3R\t180\t200\t0\n",
-        ]
-        assert f"{resp}" == f"{expected}", f"{resp} != {expected}"
+        starts = list(range(0, 200, 20))
+        assert [int(line.split()[1]) for line in resp] == starts
+        expected = [0, 0, *([math.log2(2 / 3)] * 3), *([math.log2(4 / 3)] * 2), math.log2(1.2), 0, 0]
+        _assert_bedgraph_bins(resp, dict(zip([("3R", start) for start in starts], expected)), 20)
         unlink(outfile)
 
 def test_bam_compare_operations():
