@@ -92,16 +92,16 @@ def test_min_warns_once_for_a_pooled_scope(capsys):
 
 def test_scale_groups_pool_extrema_between_assigned_samples():
     samples = [np.array([2.0, 4.0]), np.array([6.0, 10.0]), np.array([9.0, 12.0])]
-    transformed = transform_samples(samples, "minmax", scope="scaleGroups", scale_groups=["a", "a", "b"])
+    transformed = transform_samples(samples, "minmax", scale_groups=["a", "a", "b"])
     np.testing.assert_array_equal(transformed, [[0.0, 25.0], [50.0, 100.0], [0.0, 100.0]])
 
 
 def test_stranded_zscore_shifts_observed_minimum_and_can_be_disabled():
     samples = [np.array([4.0, 6.0]), np.array([-13.0, -15.0])]
-    sense, anti = transform_samples(samples, "zscore", polarities=["sense", "antisense"])
+    sense, anti = transform_samples(samples, "zscore", scope="local", polarities=["sense", "antisense"])
     np.testing.assert_array_equal(sense, [0.0, 2.0])
     np.testing.assert_array_equal(anti, [0.0, -2.0])
-    raw = transform_samples(samples, "zscore", polarities=["sense", "antisense"], no_negation=True)
+    raw = transform_samples(samples, "zscore", scope="local", polarities=["sense", "antisense"], no_negation=True)
     np.testing.assert_array_equal(raw, [[-1.0, 1.0], [-1.0, 1.0]])
 
 

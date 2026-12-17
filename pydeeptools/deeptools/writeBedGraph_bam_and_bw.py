@@ -152,7 +152,7 @@ def writeBedGraph(
         func, funcArgs, tileSize=25, region=None, blackListFileName=None, numberOfProcessors=1,
         format="bedgraph", extendPairedEnds=True, missingDataAsZero=False,
         skipZeroOverZero=False, smoothLength=0, fixedStep=False, verbose=False,
-        transform="none", transformPseudocount="auto", transformScope="local", absolutelyNot=False):
+        transform="none", transformPseudocount="auto", transformScope="global", absolutelyNot=False):
     r"""
     Given a list of bamfiles, a function and a function arguments,
     this method writes a bedgraph file (or bigwig) file

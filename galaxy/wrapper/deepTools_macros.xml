@@ -7,7 +7,9 @@
     <token name="@TRANSFORM_OPTIONS@">
         --transform '$transform'
         --transform-pseudocount '$transformPseudocount'
-        --transform-scope '$transformScope'
+        #if str($transformScope) != 'auto':
+            --transform-scope '$transformScope'
+        #end if
         $absolutelyNot
     </token>
     <xml name="transform_options">
@@ -23,7 +25,8 @@
         <param name="transformPseudocount" type="text" value="auto"
             label="Transform pseudocount" help="For log transforms: none, auto, or a non-negative number."/>
         <param name="transformScope" type="select" label="Transformation scope">
-            <option value="local" selected="true">local (per sample)</option>
+            <option value="auto" selected="true">automatic (global or supplied groups)</option>
+            <option value="local">local (per sample)</option>
             <option value="global">global (pooled samples)</option>
             <yield/>
         </param>
@@ -1063,7 +1066,7 @@ is vital to you, select Yes below.">
             </sanitizer>
             <validator type="regex" message="Use signed numbers, auto, or none separated by spaces">(?i)^(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?)(\s+(auto|none|[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?))*$</validator>
         </param>
-        <param argument="--scaleGroups" type="text" value="global" optional="true"
+        <param argument="--scaleGroups" type="text" value="" optional="true"
             label="Automatic scale groups"
             help="Use global, local, or one whitespace-separated group name per biological sample (per region group with --perGroup)." />
         <param argument="--scaleStrands" type="select" label="Scale stranded samples"

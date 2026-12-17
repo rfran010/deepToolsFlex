@@ -7,7 +7,7 @@ import sys
 from importlib.metadata import version
 from itertools import zip_longest
 
-from deeptools import parserCommon, signal_transform
+from deeptools import parserCommon, range_scaling, signal_transform
 from deeptools.config import add_config_arguments, parse_tool_args
 from deeptools.hp import r_computematrix
 from deeptools.parserCommon import existingFile, numberOfProcessors, writableFile
@@ -358,7 +358,11 @@ def computeMatrixOptArgs(case=["scale-regions", "reference-point"][0]):
         "regions. Values are emitted as negative signal.",
     )
 
-    signal_transform.add_arguments(parser, magnitude_options=False)
+    signal_transform.add_arguments(parser, grouped=True, magnitude_options=False)
+    parser.add_argument(
+        "--scaleGroups", "--scale-groups", nargs="+",
+        help="Pool transform statistics by sample group. Use global, local, or one group name per sample.",
+    )
 
     optional.add_argument(
         "--binSize",
@@ -833,6 +837,20 @@ def process_args(args=None):
                 f"--samplesLabel requires {expanded_sample_count} labels"
                 + (f" or {original_sample_count} source-sample labels"
                    if args.replicate_summary == "none" else ""))
+    args.transform_scope = signal_transform.resolve_scope(args.transform_scope, args.scaleGroups)
+    args.transform_groups = None
+    if args.transform_scope == "scaleGroups":
+        copies = 2 if args.sense and args.antisense else 1
+        parents = [index for index in range(len(args.sample_group_indices)) for _ in range(copies)]
+        metadata = {
+            "sample_parent_indices": parents,
+            "sample_group_indices": [args.sample_group_indices[index] for index in parents],
+        }
+        try:
+            args.transform_groups = range_scaling.panel_group_keys(
+                len(parents), metadata, False, args.scaleGroups, "together")
+        except range_scaling.RangeScalingError as error:
+            parser.error(str(error))
     if not args.sortUsingSamples:
         args.sortUsingSamples = []
 
@@ -894,4 +912,5 @@ def main(args=None):
         getattr(args, 'startLabel', 'TSS'),
         getattr(args, 'endLabel', 'TES'),
         args.regionsLabel,
+        args.transform_groups,
     )
